@@ -1,30 +1,234 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-label="AlvioRelay — Rust-Native WebRTC SFU">
-  <rect x="0.5" y="0.5" width="1199" height="299" rx="16" fill="#09090B" stroke="#27272A"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-label="AlvioRelay — Rust-Native WebRTC SFU">
+  <defs>
+    <!-- 30-degree architectural isometric drafting grid -->
+    <pattern id="iso-grid-dark" width="96" height="55.43" patternUnits="userSpaceOnUse">
+      <path d="M0 27.71 L48 0 L96 27.71 L48 55.43 Z" fill="none" stroke="#FFF3E6" stroke-width="0.7" stroke-opacity="0.045"/>
+    </pattern>
 
-  <!-- Subtle architectural corner alignment ticks -->
-  <path d="M24 40 V24 H40 M1160 24 H1176 V40 M24 260 V276 H40 M1160 276 H1176 V260" fill="none" stroke="#27272A" stroke-width="1.5"/>
+    <!-- Rust-copper 3D hero cube gradients -->
+    <linearGradient id="d-top" x1="19" y1="12" x2="109" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFD0A6"/>
+      <stop offset="55%" stop-color="#FFA166"/>
+      <stop offset="100%" stop-color="#FF7F42"/>
+    </linearGradient>
+    <linearGradient id="d-right" x1="64" y1="38" x2="109" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F26630"/>
+      <stop offset="100%" stop-color="#A63414"/>
+    </linearGradient>
+    <linearGradient id="d-left" x1="19" y1="38" x2="64" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9A3011"/>
+      <stop offset="100%" stop-color="#4F1607"/>
+    </linearGradient>
 
-  <!-- Left geometric mark -->
-  <g transform="translate(88, 86) scale(2)">
-    <rect x="0.5" y="0.5" width="63" height="63" rx="14" fill="#111114" stroke="#27272A" stroke-width="0.75"/>
-    <polygon points="14,49 27,15 35,15 23,49" fill="#FAFAFA"/>
-    <polygon points="36,15 50,49 41,49 32,27" fill="#D4D4D8"/>
-    <rect x="24" y="36" width="18" height="5.5" rx="0.5" fill="#38BDF8"/>
+    <!-- Matte clip to keep drafting grid inside rounded border -->
+    <clipPath id="d-clip">
+      <rect x="1" y="1" width="1198" height="338" rx="18"/>
+    </clipPath>
+
+    <!-- Conduit paths between central SFU cube and 3 satellite peer cubes -->
+    <path id="d-out-tl" d="M189,135 L133,119"/>
+    <path id="d-in-tl" d="M133,119 L189,135"/>
+    <path id="d-out-tr" d="M291,135 L347,119"/>
+    <path id="d-in-tr" d="M347,119 L291,135"/>
+    <path id="d-out-b" d="M240,223 L240,264"/>
+    <path id="d-in-b" d="M240,264 L240,223"/>
+
+    <!-- Subtle top fade so grid breathes naturally -->
+    <linearGradient id="d-grid-mask" x1="0" y1="0" x2="1200" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0C0A09" stop-opacity="0"/>
+      <stop offset="44%" stop-color="#0C0A09" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#0C0A09" stop-opacity="0.92"/>
+    </linearGradient>
+
+    <style>
+      .hero-float {
+        animation: heroFloat 4.4s ease-in-out infinite;
+      }
+      .shadow-breath {
+        animation: shadowBreath 4.4s ease-in-out infinite;
+        transform-origin: 240px 242px;
+      }
+      .ring-pulse {
+        animation: ringPulse 3.6s ease-out infinite;
+        transform-origin: 240px 242px;
+      }
+      .live-dot {
+        animation: liveDot 2.2s ease-in-out infinite;
+      }
+      .hub-halo {
+        animation: hubHalo 2.6s ease-in-out infinite;
+        transform-origin: 64px 64px;
+      }
+      @keyframes heroFloat {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(-6px); }
+      }
+      @keyframes shadowBreath {
+        0%, 100% { transform: scale(1); opacity: 0.48; }
+        50% { transform: scale(0.86); opacity: 0.28; }
+      }
+      @keyframes ringPulse {
+        0% { transform: scale(0.75); opacity: 0.36; }
+        100% { transform: scale(1.65); opacity: 0; }
+      }
+      @keyframes liveDot {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.38; }
+      }
+      @keyframes hubHalo {
+        0%, 100% { transform: scale(1); opacity: 0.7; }
+        50% { transform: scale(1.24); opacity: 0.24; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .hero-float, .shadow-breath, .ring-pulse, .live-dot, .hub-halo { animation: none; }
+      }
+    </style>
+  </defs>
+
+  <!-- Warm matte charcoal-obsidian surface -->
+  <rect x="0.5" y="0.5" width="1199" height="339" rx="18" fill="#0C0A09" stroke="#26211E"/>
+
+  <!-- Subtle architectural isometric drafting grid -->
+  <g clip-path="url(#d-clip)">
+    <rect x="0" y="0" width="1200" height="340" fill="url(#iso-grid-dark)"/>
+    <rect x="0" y="0" width="1200" height="340" fill="url(#d-grid-mask)"/>
   </g>
 
-  <!-- Wordmark and subtitle -->
-  <text x="256" y="150" font-family="Inter, Geist, system-ui, -apple-system, Segoe UI, sans-serif" font-size="78" font-weight="700" letter-spacing="-3" fill="#FAFAFA">AlvioRelay</text>
-  <text x="260" y="192" font-family="Inter, Geist, system-ui, -apple-system, Segoe UI, sans-serif" font-size="23" font-weight="400" letter-spacing="-0.2" fill="#A1A1AA">Rust-Native WebRTC SFU</text>
+  <!-- Architectural corner alignment ticks -->
+  <path d="M22 38 V22 H38 M1162 22 H1178 V38 M22 302 V318 H38 M1162 318 H1178 V302" fill="none" stroke="#3A332E" stroke-width="1.2"/>
 
-  <!-- Right hairline spec pills -->
-  <g transform="translate(766, 134)" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="500" letter-spacing="0.8">
-    <rect x="0" y="0" width="112" height="32" rx="6" fill="none" stroke="#27272A"/>
-    <text x="56" y="21" text-anchor="middle" fill="#D4D4D8">PURE RUST</text>
+  <!-- Vertical hairline divider -->
+  <line x1="422" y1="62" x2="422" y2="278" stroke="#26211E" stroke-width="1"/>
 
-    <rect x="124" y="0" width="98" height="32" rx="6" fill="none" stroke="#27272A"/>
-    <text x="173" y="21" text-anchor="middle" fill="#38BDF8">SANS-IO</text>
+  <!-- LEFT 3D ISOMETRIC SFU TOPOLOGY SCENE -->
+  <g>
+    <!-- Ground shadow & expanding isometric base pulse ring -->
+    <ellipse class="ring-pulse" cx="240" cy="242" rx="60" ry="18" fill="none" stroke="#FF8A4C" stroke-width="1.2"/>
+    <ellipse class="shadow-breath" cx="240" cy="242" rx="58" ry="17" fill="#000000"/>
 
-    <rect x="234" y="0" width="98" height="32" rx="6" fill="none" stroke="#27272A"/>
-    <text x="283" y="21" text-anchor="middle" fill="#D4D4D8">ZERO-DB</text>
+    <!-- Dashed isometric conduit lines -->
+    <g fill="none" stroke="#443C36" stroke-width="1.4" stroke-dasharray="4 4" stroke-linecap="round">
+      <use href="#d-out-tl"/>
+      <use href="#d-out-tr"/>
+      <use href="#d-out-b"/>
+    </g>
+
+    <!-- Animated live RTP packet pulses (SFU -> Peer and subtle Peer -> SFU return) -->
+    <circle r="3" fill="#FFF7ED">
+      <animateMotion dur="2.1s" begin="0s" repeatCount="indefinite"><mpath href="#d-out-tl"/></animateMotion>
+      <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.15;0.85;1" dur="2.1s" begin="0s" repeatCount="indefinite"/>
+    </circle>
+    <circle r="2.2" fill="#FF8A4C">
+      <animateMotion dur="2.8s" begin="1.1s" repeatCount="indefinite"><mpath href="#d-in-tl"/></animateMotion>
+      <animate attributeName="opacity" values="0;0.9;0.9;0" keyTimes="0;0.15;0.85;1" dur="2.8s" begin="1.1s" repeatCount="indefinite"/>
+    </circle>
+
+    <circle r="3" fill="#FFF7ED">
+      <animateMotion dur="2.1s" begin="0.6s" repeatCount="indefinite"><mpath href="#d-out-tr"/></animateMotion>
+      <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.15;0.85;1" dur="2.1s" begin="0.6s" repeatCount="indefinite"/>
+    </circle>
+    <circle r="2.2" fill="#FF8A4C">
+      <animateMotion dur="2.8s" begin="1.7s" repeatCount="indefinite"><mpath href="#d-in-tr"/></animateMotion>
+      <animate attributeName="opacity" values="0;0.9;0.9;0" keyTimes="0;0.15;0.85;1" dur="2.8s" begin="1.7s" repeatCount="indefinite"/>
+    </circle>
+
+    <circle r="3" fill="#FFF7ED">
+      <animateMotion dur="2.1s" begin="1.2s" repeatCount="indefinite"><mpath href="#d-out-b"/></animateMotion>
+      <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.15;0.85;1" dur="2.1s" begin="1.2s" repeatCount="indefinite"/>
+    </circle>
+    <circle r="2.2" fill="#FF8A4C">
+      <animateMotion dur="2.8s" begin="2.3s" repeatCount="indefinite"><mpath href="#d-in-b"/></animateMotion>
+      <animate attributeName="opacity" values="0;0.9;0.9;0" keyTimes="0;0.15;0.85;1" dur="2.8s" begin="2.3s" repeatCount="indefinite"/>
+    </circle>
+
+    <!-- Satellite peer cube: top-left (114, 108) -->
+    <g transform="translate(114, 108)">
+      <polygon points="0,-22 19,-11 0,0 -19,-11" fill="#292524" stroke="#3F3834" stroke-width="0.8"/>
+      <polygon points="19,-11 19,11 0,22 0,0" fill="#1C1917" stroke="#332D29" stroke-width="0.6"/>
+      <polygon points="-19,-11 0,0 0,22 -19,11" fill="#141210" stroke="#2B2622" stroke-width="0.6"/>
+      <circle cx="0" cy="-11" r="2.6" fill="#FF8A4C"/>
+    </g>
+
+    <!-- Satellite peer cube: top-right (366, 108) -->
+    <g transform="translate(366, 108)">
+      <polygon points="0,-22 19,-11 0,0 -19,-11" fill="#292524" stroke="#3F3834" stroke-width="0.8"/>
+      <polygon points="19,-11 19,11 0,22 0,0" fill="#1C1917" stroke="#332D29" stroke-width="0.6"/>
+      <polygon points="-19,-11 0,0 0,22 -19,11" fill="#141210" stroke="#2B2622" stroke-width="0.6"/>
+      <circle cx="0" cy="-11" r="2.6" fill="#FF8A4C"/>
+    </g>
+
+    <!-- Satellite peer cube: bottom (240, 286) -->
+    <g transform="translate(240, 286)">
+      <polygon points="0,-22 19,-11 0,0 -19,-11" fill="#292524" stroke="#3F3834" stroke-width="0.8"/>
+      <polygon points="19,-11 19,11 0,22 0,0" fill="#1C1917" stroke="#332D29" stroke-width="0.6"/>
+      <polygon points="-19,-11 0,0 0,22 -19,11" fill="#141210" stroke="#2B2622" stroke-width="0.6"/>
+      <circle cx="0" cy="-11" r="2.6" fill="#FF8A4C"/>
+    </g>
+
+    <!-- Central floating 3D isometric Rust-copper hero cube -->
+    <g class="hero-float">
+      <g transform="translate(168, 92) scale(1.125)">
+        <polygon points="64,12 109,38 64,64 19,38" fill="url(#d-top)"/>
+        <polygon points="109,38 109,90 64,116 64,64" fill="url(#d-right)"/>
+        <polygon points="19,38 64,64 64,116 19,90" fill="url(#d-left)"/>
+        <polyline points="20,38.5 64,13 108,38.5" fill="none" stroke="#FFE9D4" stroke-width="1.2" stroke-opacity="0.72" stroke-linejoin="round"/>
+        <polygon points="64,21 98,40.5 64,60 30,40.5" fill="none" stroke="#FFE9D4" stroke-width="0.9" stroke-opacity="0.22"/>
+        <line x1="108.5" y1="38.5" x2="108.5" y2="89.5" stroke="#FFC48F" stroke-width="0.8" stroke-opacity="0.32"/>
+
+        <g stroke="#FFF3E6" stroke-width="3" stroke-linecap="round" opacity="0.94">
+          <line x1="64" y1="64" x2="19" y2="38"/>
+          <line x1="64" y1="64" x2="109" y2="38"/>
+          <line x1="64" y1="64" x2="64" y2="116"/>
+        </g>
+
+        <g fill="#FFF3E6">
+          <circle cx="19" cy="38" r="4"/>
+          <circle cx="109" cy="38" r="4"/>
+          <circle cx="64" cy="116" r="4"/>
+        </g>
+        <g fill="#B23A16">
+          <circle cx="19" cy="38" r="1.4"/>
+          <circle cx="109" cy="38" r="1.4"/>
+          <circle cx="64" cy="116" r="1.4"/>
+        </g>
+
+        <circle class="hub-halo" cx="64" cy="64" r="12.5" fill="none" stroke="#FFF3E6" stroke-width="1.4"/>
+        <circle cx="64" cy="64" r="9.2" fill="#FFF3E6"/>
+        <circle cx="64" cy="64" r="6.4" fill="none" stroke="#C94418" stroke-width="1.5"/>
+        <circle cx="64" cy="64" r="2.7" fill="#C94418"/>
+      </g>
+    </g>
+  </g>
+
+  <!-- RIGHT EDITORIAL COLUMN -->
+  <g>
+    <text x="456" y="138" font-family="Inter, Geist, system-ui, -apple-system, Segoe UI, sans-serif" font-size="84" font-weight="800" letter-spacing="-3">
+      <tspan fill="#FAF8F5">Alvio</tspan><tspan fill="#FF8A4C">Relay</tspan>
+    </text>
+
+    <text x="458" y="178" font-family="Inter, Geist, system-ui, -apple-system, Segoe UI, sans-serif" font-size="22" font-weight="400" letter-spacing="-0.2" fill="#A8A29E">
+      Rust-Native WebRTC SFU &amp; Real-Time Media Engine
+    </text>
+
+    <!-- Live telemetry strip -->
+    <circle class="live-dot" cx="464" cy="211.5" r="4" fill="#22C55E"/>
+    <text x="478" y="216" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="500" letter-spacing="0.6" fill="#D6D3D1">
+      1.2 &#181;s FAN-OUT  &#183;  SANS-IO  &#183;  ZERO-DB  &#183;  PURE-RUST WEBM
+    </text>
+
+    <!-- Hairline spec pills -->
+    <g transform="translate(458, 242)" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="500" letter-spacing="0.7">
+      <rect x="0" y="0" width="144" height="34" rx="7" fill="#141110" stroke="#292524"/>
+      <circle cx="16" cy="17" r="3" fill="#FF8A4C"/>
+      <text x="27" y="21" fill="#E7E5E4">STR0M SANS-IO</text>
+
+      <rect x="156" y="0" width="144" height="34" rx="7" fill="#141110" stroke="#292524"/>
+      <circle cx="172" cy="17" r="3" fill="#FF8A4C"/>
+      <text x="183" y="21" fill="#E7E5E4">HYBRID EGRESS</text>
+
+      <rect x="312" y="0" width="150" height="34" rx="7" fill="#141110" stroke="#292524"/>
+      <circle cx="328" cy="17" r="3" fill="#FF8A4C"/>
+      <text x="339" y="21" fill="#E7E5E4">E2EE + SFRAME</text>
+    </g>
   </g>
 </svg>

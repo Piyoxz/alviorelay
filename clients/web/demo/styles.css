@@ -100,13 +100,14 @@ body.dark-theme {
 .brand-logo-icon {
   width: 36px;
   height: 36px;
-  background: linear-gradient(135deg, var(--accent-cyan), var(--accent-violet));
+  background: #141110;
+  border: 1px solid rgba(255, 138, 76, 0.35);
   border-radius: var(--radius-sm);
   display: flex;
   align-items: center;
   justify-content: center;
   color: #fff;
-  box-shadow: 0 0 15px var(--accent-cyan-glow);
+  box-shadow: 0 0 16px rgba(240, 98, 47, 0.22);
 }
 
 .brand-text {

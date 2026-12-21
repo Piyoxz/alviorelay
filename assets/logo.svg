@@ -1,27 +1,98 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="AlvioRelay 3D Isometric Logo">
   <defs>
-    <linearGradient id="top" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#FFC48F"/><stop offset="1" stop-color="#FF8A4C"/>
+    <linearGradient id="cu-top" x1="19" y1="12" x2="109" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFD0A6"/>
+      <stop offset="55%" stop-color="#FFA166"/>
+      <stop offset="100%" stop-color="#FF7F42"/>
     </linearGradient>
-    <linearGradient id="right" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#F0622F"/><stop offset="1" stop-color="#B23A16"/>
+    <linearGradient id="cu-right" x1="64" y1="38" x2="109" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F26630"/>
+      <stop offset="100%" stop-color="#A63414"/>
     </linearGradient>
-    <linearGradient id="left" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#A83513"/><stop offset="1" stop-color="#5E1C09"/>
+    <linearGradient id="cu-left" x1="19" y1="38" x2="64" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9A3011"/>
+      <stop offset="100%" stop-color="#4F1607"/>
     </linearGradient>
+    <path id="spoke-l" d="M64,64 L19,38"/>
+    <path id="spoke-r" d="M64,64 L109,38"/>
+    <path id="spoke-d" d="M64,64 L64,116"/>
+    <style>
+      .cube-float {
+        animation: alvioFloat 4s ease-in-out infinite;
+        transform-origin: 64px 64px;
+      }
+      .hub-ring {
+        animation: alvioHubPulse 2.6s ease-in-out infinite;
+        transform-origin: 64px 64px;
+      }
+      @keyframes alvioFloat {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(-3px); }
+      }
+      @keyframes alvioHubPulse {
+        0%, 100% { transform: scale(1); opacity: 0.72; }
+        50% { transform: scale(1.22); opacity: 0.28; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .cube-float, .hub-ring { animation: none; }
+      }
+    </style>
   </defs>
-  <polygon points="64,12 109,38 64,64 19,38" fill="url(#top)"/>
-  <polygon points="109,38 109,90 64,116 64,64" fill="url(#right)"/>
-  <polygon points="19,38 64,64 64,116 19,90" fill="url(#left)"/>
-  <g stroke="#FFF3E6" stroke-width="3" stroke-linecap="round" opacity=".95">
-    <line x1="64" y1="64" x2="19" y2="38"/>
-    <line x1="64" y1="64" x2="109" y2="38"/>
-    <line x1="64" y1="64" x2="64" y2="116"/>
-  </g>
-  <g fill="#FFF3E6">
-    <circle cx="64" cy="64" r="8"/>
-    <circle cx="19" cy="38" r="4"/>
-    <circle cx="109" cy="38" r="4"/>
-    <circle cx="64" cy="116" r="4"/>
+
+  <g class="cube-float">
+    <!-- Main 3D isometric Rust-copper cube faces -->
+    <polygon points="64,12 109,38 64,64 19,38" fill="url(#cu-top)"/>
+    <polygon points="109,38 109,90 64,116 64,64" fill="url(#cu-right)"/>
+    <polygon points="19,38 64,64 64,116 19,90" fill="url(#cu-left)"/>
+
+    <!-- Machined bevel ridge highlights and inner facet crease -->
+    <polyline points="20,38.5 64,13 108,38.5" fill="none" stroke="#FFE9D4" stroke-width="1.2" stroke-opacity="0.7" stroke-linejoin="round"/>
+    <polygon points="64,21 98,40.5 64,60 30,40.5" fill="none" stroke="#FFE9D4" stroke-width="0.9" stroke-opacity="0.22"/>
+    <line x1="108.5" y1="38.5" x2="108.5" y2="89.5" stroke="#FFC48F" stroke-width="0.8" stroke-opacity="0.32"/>
+
+    <!-- Relay edge spokes -->
+    <g stroke="#FFF3E6" stroke-width="3" stroke-linecap="round" opacity="0.94">
+      <line x1="64" y1="64" x2="19" y2="38"/>
+      <line x1="64" y1="64" x2="109" y2="38"/>
+      <line x1="64" y1="64" x2="64" y2="116"/>
+    </g>
+
+    <!-- Live animated RTP packets streaming from center SFU hub to vertices -->
+    <circle r="2.8" fill="#FFFFFF">
+      <animateMotion dur="2.1s" begin="0s" repeatCount="indefinite">
+        <mpath href="#spoke-l"/>
+      </animateMotion>
+      <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.12;0.86;1" dur="2.1s" begin="0s" repeatCount="indefinite"/>
+    </circle>
+    <circle r="2.8" fill="#FFFFFF">
+      <animateMotion dur="2.1s" begin="0.7s" repeatCount="indefinite">
+        <mpath href="#spoke-r"/>
+      </animateMotion>
+      <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.12;0.86;1" dur="2.1s" begin="0.7s" repeatCount="indefinite"/>
+    </circle>
+    <circle r="2.8" fill="#FFFFFF">
+      <animateMotion dur="2.1s" begin="1.4s" repeatCount="indefinite">
+        <mpath href="#spoke-d"/>
+      </animateMotion>
+      <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.12;0.86;1" dur="2.1s" begin="1.4s" repeatCount="indefinite"/>
+    </circle>
+
+    <!-- Vertex relay nodes -->
+    <g fill="#FFF3E6">
+      <circle cx="19" cy="38" r="4.2"/>
+      <circle cx="109" cy="38" r="4.2"/>
+      <circle cx="64" cy="116" r="4.2"/>
+    </g>
+    <g fill="#B23A16">
+      <circle cx="19" cy="38" r="1.5"/>
+      <circle cx="109" cy="38" r="1.5"/>
+      <circle cx="64" cy="116" r="1.5"/>
+    </g>
+
+    <!-- Machined central SFU hub node -->
+    <circle class="hub-ring" cx="64" cy="64" r="12.5" fill="none" stroke="#FFF3E6" stroke-width="1.6"/>
+    <circle cx="64" cy="64" r="9.2" fill="#FFF3E6"/>
+    <circle cx="64" cy="64" r="6.4" fill="none" stroke="#C94418" stroke-width="1.5"/>
+    <circle cx="64" cy="64" r="2.7" fill="#C94418"/>
   </g>
 </svg>
