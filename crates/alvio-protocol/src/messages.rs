@@ -50,6 +50,14 @@ pub struct TrackInfo {
     pub layers: Vec<StreamLayer>,
 }
 
+/// Active speaker snapshot broadcast to room participants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveSpeakerInfo {
+    pub peer_id: PeerId,
+    pub level_dbov: u8,
+    pub speaking: bool,
+}
+
 /// Typed signaling messages exchanged between Client and Server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
@@ -107,6 +115,12 @@ pub enum SignalMessage {
         payload: String,
         reliable: bool,
     },
+    /// Live closed-caption / subtitle segment from a speaking peer.
+    Caption {
+        text: String,
+        language: String,
+        is_final: bool,
+    },
     /// Voluntarily leave the room.
     Leave,
     /// Heartbeat keepalive ping.
@@ -148,6 +162,17 @@ pub enum SignalMessage {
     DataReceived {
         source_peer_id: PeerId,
         payload: String,
+    },
+    /// Active speaker levels changed within the room.
+    ActiveSpeakersChanged { speakers: Vec<ActiveSpeakerInfo> },
+    /// Broadcast closed-caption / subtitle segment to room participants.
+    CaptionReceived {
+        peer_id: PeerId,
+        peer_name: String,
+        text: String,
+        language: String,
+        is_final: bool,
+        timestamp_ms: u64,
     },
     /// Error notification sent to the client.
     Error { code: String, message: String },
@@ -208,5 +233,51 @@ mod tests {
         } else {
             panic!("Expected TrackPublished variant");
         }
+    }
+
+    #[test]
+    fn test_active_speakers_changed_roundtrip() {
+        let env = SignalEnvelope::new(SignalMessage::ActiveSpeakersChanged {
+            speakers: vec![ActiveSpeakerInfo {
+                peer_id: PeerId::from("peer-alice"),
+                level_dbov: 18,
+                speaking: true,
+            }],
+        });
+
+        let json = env.to_json().unwrap();
+        assert!(json.contains("\"type\":\"active_speakers_changed\""));
+        let parsed = SignalEnvelope::from_json(&json).unwrap();
+        assert_eq!(parsed.body, env.body);
+    }
+
+    #[test]
+    fn test_caption_message_roundtrip() {
+        let send_env = SignalEnvelope::new(SignalMessage::Caption {
+            text: "Halo tim, suara aman?".to_string(),
+            language: "id-ID".to_string(),
+            is_final: true,
+        });
+        let send_json = send_env.to_json().unwrap();
+        assert!(send_json.contains("\"type\":\"caption\""));
+        assert_eq!(
+            SignalEnvelope::from_json(&send_json).unwrap().body,
+            send_env.body
+        );
+
+        let recv_env = SignalEnvelope::new(SignalMessage::CaptionReceived {
+            peer_id: PeerId::from("peer-alice"),
+            peer_name: "Alice".to_string(),
+            text: "Halo tim, suara aman?".to_string(),
+            language: "id-ID".to_string(),
+            is_final: true,
+            timestamp_ms: 1_700_000_000_123,
+        });
+        let recv_json = recv_env.to_json().unwrap();
+        assert!(recv_json.contains("\"type\":\"caption_received\""));
+        assert_eq!(
+            SignalEnvelope::from_json(&recv_json).unwrap().body,
+            recv_env.body
+        );
     }
 }

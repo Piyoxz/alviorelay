@@ -1,12 +1,11 @@
 [package]
 name = "alvio-webrtc"
 description = "WebRTC transport abstraction and sans-I/O str0m wrapper for AlvioRelay WebRTC SFU"
-version.workspace = true
+version = "0.2.0"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 
 [dependencies]

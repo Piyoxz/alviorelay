@@ -16,5 +16,10 @@ var __exportStar = (this && this.__exportStar) || function(m, exports) {
 Object.defineProperty(exports, "__esModule", { value: true });
 __exportStar(require("./types.js"), exports);
 __exportStar(require("./signaling.js"), exports);
+__exportStar(require("./sdp.js"), exports);
+__exportStar(require("./stats.js"), exports);
+__exportStar(require("./audio.js"), exports);
+__exportStar(require("./video.js"), exports);
+__exportStar(require("./captions.js"), exports);
 __exportStar(require("./room.js"), exports);
 //# sourceMappingURL=index.js.map

@@ -1,0 +1,21 @@
+[package]
+name = "alvio-audio"
+description = "Pure-Rust studio voice DSP and RNNoise neural denoising engine for AlvioRelay WebRTC"
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.80"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/alvio-audio"
+readme = "README.md"
+keywords = ["audio", "rnnoise", "webrtc", "dsp", "denoise"]
+categories = ["multimedia::audio", "network-programming"]
+
+[dependencies]
+nnnoiseless = { version = "0.5.2", default-features = false }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[package.metadata.docs.rs]
+all-features = true

@@ -165,3 +165,90 @@ async fn test_full_signaling_lifecycle() {
         other => panic!("Expected PeerLeft on Alice, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn test_live_caption_broadcast_between_peers() {
+    let registry = RoomRegistry::new(10);
+    let app = create_signaling_router(registry, "caption-node".to_string());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let ws_url = format!("ws://{addr}/ws");
+    let (ws1, _) = connect_async(&ws_url).await.unwrap();
+    let (mut w1, mut r1) = ws1.split();
+    let alice_ack =
+        SignalEnvelope::from_json(r1.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    let alice_id = match alice_ack.body {
+        SignalMessage::Ack { peer_id, .. } => peer_id,
+        other => panic!("Expected Ack, got {other:?}"),
+    };
+    w1.send(Message::Text(
+        SignalEnvelope::new(SignalMessage::Join {
+            room_id: RoomId::from("room-cc"),
+            peer_name: "Alice".to_string(),
+            metadata: None,
+        })
+        .to_json()
+        .unwrap()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let _ = r1.next().await.unwrap().unwrap(); // RoomJoined
+
+    let (ws2, _) = connect_async(&ws_url).await.unwrap();
+    let (mut w2, mut r2) = ws2.split();
+    let _ = r2.next().await.unwrap().unwrap(); // Ack
+    w2.send(Message::Text(
+        SignalEnvelope::new(SignalMessage::Join {
+            room_id: RoomId::from("room-cc"),
+            peer_name: "Bob".to_string(),
+            metadata: None,
+        })
+        .to_json()
+        .unwrap()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let _ = r2.next().await.unwrap().unwrap(); // RoomJoined
+
+    // Alice sends a live caption segment; Bob receives CaptionReceived.
+    w1.send(Message::Text(
+        SignalEnvelope::new(SignalMessage::Caption {
+            text: "Halo tim, suara aman?".to_string(),
+            language: "id-ID".to_string(),
+            is_final: true,
+        })
+        .to_json()
+        .unwrap()
+        .into(),
+    ))
+    .await
+    .unwrap();
+
+    let cc_msg = r2.next().await.unwrap().unwrap();
+    let cc_env = SignalEnvelope::from_json(cc_msg.to_text().unwrap()).unwrap();
+    match cc_env.body {
+        SignalMessage::CaptionReceived {
+            peer_id,
+            peer_name,
+            text,
+            language,
+            is_final,
+            timestamp_ms,
+        } => {
+            assert_eq!(peer_id, alice_id);
+            assert_eq!(peer_name, "Alice");
+            assert_eq!(text, "Halo tim, suara aman?");
+            assert_eq!(language, "id-ID");
+            assert!(is_final);
+            assert!(timestamp_ms > 0);
+        }
+        other => panic!("Expected CaptionReceived on Bob, got {other:?}"),
+    }
+}

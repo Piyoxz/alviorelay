@@ -76,6 +76,68 @@ impl FfmpegCommandBuilder {
 
         args
     }
+
+    /// Builds FFmpeg CLI args ingesting live localhost UDP RTP packets via a generated SDP file.
+    pub fn build_rtp_sdp_args(
+        sdp_path: &str,
+        format: OutputFormat,
+        output_path: &str,
+        has_video: bool,
+    ) -> Vec<String> {
+        let mut args = vec![
+            "-y".to_string(),
+            "-loglevel".to_string(),
+            "warning".to_string(),
+            "-protocol_whitelist".to_string(),
+            "file,udp,rtp".to_string(),
+            "-fflags".to_string(),
+            "+genpts+discardcorrupt".to_string(),
+            "-analyzeduration".to_string(),
+            "1000000".to_string(),
+            "-probesize".to_string(),
+            "1000000".to_string(),
+            "-i".to_string(),
+            sdp_path.to_string(),
+        ];
+
+        if has_video {
+            args.extend(["-c:v".to_string(), "copy".to_string()]);
+        }
+
+        match format {
+            OutputFormat::Mp4 => {
+                args.extend([
+                    "-c:a".to_string(),
+                    "aac".to_string(),
+                    "-movflags".to_string(),
+                    "+faststart".to_string(),
+                    output_path.to_string(),
+                ]);
+            }
+            OutputFormat::WebM => {
+                args.extend([
+                    "-c:a".to_string(),
+                    "libopus".to_string(),
+                    output_path.to_string(),
+                ]);
+            }
+            OutputFormat::Hls => {
+                args.extend([
+                    "-c:a".to_string(),
+                    "aac".to_string(),
+                    "-f".to_string(),
+                    "hls".to_string(),
+                    "-hls_time".to_string(),
+                    "4".to_string(),
+                    "-hls_list_size".to_string(),
+                    "0".to_string(),
+                    output_path.to_string(),
+                ]);
+            }
+        }
+
+        args
+    }
 }
 
 /// Process supervisor managing the lifecycle of an isolated FFmpeg recording subprocess.
@@ -93,7 +155,15 @@ impl FfmpegSupervisor {
     /// to avoid crashing development or lightweight server environments.
     pub fn spawn(format: OutputFormat, output_path: &str) -> EgressResult<Self> {
         let args = FfmpegCommandBuilder::build_args(format, output_path);
+        Self::spawn_with_args(args, format, output_path)
+    }
 
+    /// Spawns an isolated FFmpeg worker using custom CLI arguments.
+    pub fn spawn_with_args(
+        args: Vec<String>,
+        format: OutputFormat,
+        output_path: &str,
+    ) -> EgressResult<Self> {
         let spawn_result = Command::new("ffmpeg")
             .args(&args)
             .stdin(Stdio::piped())
@@ -166,6 +236,41 @@ impl FfmpegSupervisor {
         }
     }
 
+    /// Gracefully stops FFmpeg by sending `q\n` over stdin and waiting up to 2 seconds
+    /// before force-killing so no zombie processes remain on Windows or Unix.
+    pub async fn stop_graceful(&mut self) -> EgressResult<()> {
+        if self.is_mock {
+            return Ok(());
+        }
+
+        if let Some(mut child) = self.child.take() {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(b"q\n").await;
+                let _ = stdin.flush().await;
+                drop(stdin);
+            }
+
+            match tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await {
+                Ok(Ok(status)) => {
+                    debug!(?status, "FFmpeg worker process exited gracefully");
+                    Ok(())
+                }
+                Ok(Err(e)) => {
+                    error!(error = %e, "FFmpeg process error during termination");
+                    Err(EgressError::Ffmpeg(format!("FFmpeg wait error: {e}")))
+                }
+                Err(_) => {
+                    warn!("FFmpeg did not exit within 2s; force-killing subprocess");
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    Ok(())
+                }
+            }
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn is_mock(&self) -> bool {
         self.is_mock
     }
@@ -203,5 +308,30 @@ mod tests {
         let args = FfmpegCommandBuilder::build_args(OutputFormat::Hls, "/tmp/live.m3u8");
         assert!(args.contains(&"-hls_time".to_string()));
         assert_eq!(args.last().unwrap(), "/tmp/live.m3u8");
+    }
+
+    #[test]
+    fn test_ffmpeg_command_builder_rtp_sdp() {
+        let args = FfmpegCommandBuilder::build_rtp_sdp_args(
+            "/tmp/room.sdp",
+            OutputFormat::Mp4,
+            "/tmp/room.mp4",
+            true,
+        );
+        assert!(args.contains(&"-protocol_whitelist".to_string()));
+        assert!(args.contains(&"file,udp,rtp".to_string()));
+        assert!(args.contains(&"-c:v".to_string()));
+        assert!(args.contains(&"copy".to_string()));
+        assert!(args.contains(&"/tmp/room.sdp".to_string()));
+        assert_eq!(args.last().unwrap(), "/tmp/room.mp4");
+
+        let audio_only = FfmpegCommandBuilder::build_rtp_sdp_args(
+            "/tmp/audio.sdp",
+            OutputFormat::WebM,
+            "/tmp/audio.webm",
+            false,
+        );
+        assert!(!audio_only.contains(&"-c:v".to_string()));
+        assert!(audio_only.contains(&"libopus".to_string()));
     }
 }

@@ -133,8 +133,16 @@
       </div>
       <div class="hud-metrics">
         <div class="hud-item">
+          <span class="hud-label">MOS Quality</span>
+          <span class="hud-val mos-badge excellent" id="statMosBadge">EXCELLENT 4.4</span>
+        </div>
+        <div class="hud-item">
           <span class="hud-label">RTT Latency</span>
           <span class="hud-val accent-cyan" id="statRtt">14 ms</span>
+        </div>
+        <div class="hud-item">
+          <span class="hud-label">Jitter</span>
+          <span class="hud-val" id="statJitter">1.8 ms</span>
         </div>
         <div class="hud-item">
           <span class="hud-label">Downlink Bitrate</span>
@@ -145,9 +153,149 @@
           <span class="hud-val text-green" id="statLoss">0.0 %</span>
         </div>
         <div class="hud-item">
-          <span class="hud-label">Video Codec</span>
-          <span class="hud-val" id="statCodec">VP8 / Opus</span>
+          <span class="hud-label">Codec Profile</span>
+          <span class="hud-val" id="statCodec">VP8 / Opus FEC+DTX</span>
         </div>
+      </div>
+      <div class="hud-mode-row">
+        <label for="antiLagModeSelect">Anti-Lag Mode</label>
+        <select id="antiLagModeSelect" class="hud-select">
+          <option value="auto" selected>Auto Adaptive</option>
+          <option value="low-latency">Ultra Low-Latency</option>
+          <option value="hd">HD 720p</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- VIRTUAL BACKGROUND & AR STUDIO POPOVER -->
+    <div class="studio-popover glass-panel hidden" id="fxPopover">
+      <div class="hud-header">
+        <div class="hud-title">
+          <span class="hud-dot"></span>
+          <span>Background AR &amp; Video FX</span>
+        </div>
+        <span class="engine-badge" id="fxEngineBadge">Canvas Offline • 30 FPS</span>
+      </div>
+      <div class="fx-grid" id="fxModeGrid">
+        <button class="fx-chip active" data-fx="none">Off</button>
+        <button class="fx-chip" data-fx="blur-soft">Soft Blur</button>
+        <button class="fx-chip" data-fx="blur-strong">Strong Bokeh</button>
+        <button class="fx-chip" data-fx="office">Studio Office</button>
+        <button class="fx-chip" data-fx="cyberpunk">Neon Cyber</button>
+        <button class="fx-chip" data-fx="ar">AR Studio HUD</button>
+      </div>
+      <div class="fx-row">
+        <label class="toggle-row" for="lowLightToggle">
+          <span>Low-Light Auto Boost</span>
+          <input type="checkbox" id="lowLightToggle">
+        </label>
+      </div>
+      <div class="fx-row">
+        <label class="upload-btn" for="customBgInput">Upload Custom Background</label>
+        <input type="file" id="customBgInput" accept="image/*" class="hidden">
+      </div>
+    </div>
+
+    <!-- RNNOISE AUDIO STUDIO POPOVER -->
+    <div class="studio-popover glass-panel hidden" id="audioStudioPopover">
+      <div class="hud-header">
+        <div class="hud-title">
+          <span class="hud-dot"></span>
+          <span>RNNoise Audio Studio</span>
+        </div>
+        <span class="engine-badge" id="audioEngineBadge">WebAudio Worklet</span>
+      </div>
+      <div class="fx-row">
+        <label class="toggle-row" for="audioStudioToggle">
+          <span>Noise Suppression &amp; AGC</span>
+          <input type="checkbox" id="audioStudioToggle" checked>
+        </label>
+      </div>
+      <div class="fx-grid cols-3" id="audioPresetGrid">
+        <button class="fx-chip active" data-audio-preset="studio">Studio Voice</button>
+        <button class="fx-chip" data-audio-preset="broadcast">Broadcast</button>
+        <button class="fx-chip" data-audio-preset="raw">Raw</button>
+      </div>
+      <div class="vu-container">
+        <div class="vu-header">
+          <span>Live Mic Level</span>
+          <span class="vad-badge" id="audioVadBadge">IDLE</span>
+        </div>
+        <div class="vu-track">
+          <div class="vu-fill" id="audioVuFill"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- LIVE SUBTITLES / CLOSED CAPTIONS OVERLAY -->
+    <div class="reaction-stage" id="reactionStage" aria-hidden="true"></div>
+    <div class="caption-overlay size-md hidden" id="captionOverlay" aria-live="polite">
+      <span class="caption-speaker" id="captionSpeaker">Peserta</span>
+      <span class="caption-lang" id="captionLangBadge">id-ID</span>
+      <span class="caption-text" id="captionText"></span>
+    </div>
+
+    <!-- CAPTIONS (CC) STUDIO POPOVER -->
+    <div class="studio-popover cc-popover glass-panel hidden" id="captionsPopover">
+      <div class="hud-header">
+        <div class="hud-title">
+          <span class="hud-dot"></span>
+          <span>Live Subtitles &amp; Transkrip</span>
+        </div>
+        <span class="engine-badge" id="ccEngineBadge">Web Speech API</span>
+      </div>
+      <div class="fx-row">
+        <label class="toggle-row" for="ccEnabledToggle">
+          <span>Aktifkan Live Subtitles (CC)</span>
+          <input type="checkbox" id="ccEnabledToggle">
+        </label>
+      </div>
+      <div class="hud-mode-row">
+        <label for="ccLangSelect">Bahasa Speech-to-Text</label>
+        <select id="ccLangSelect" class="hud-select">
+          <option value="id-ID" selected>Indonesia (id-ID)</option>
+          <option value="en-US">English (en-US)</option>
+          <option value="ja-JP">日本語 (ja-JP)</option>
+          <option value="ms-MY">Melayu (ms-MY)</option>
+          <option value="zh-CN">中文 (zh-CN)</option>
+        </select>
+      </div>
+      <div class="fx-row">
+        <div class="cc-size-row">
+          <span>Ukuran Teks</span>
+          <div class="cc-size-chips" id="ccSizeGrid">
+            <button class="fx-chip" data-cc-size="sm">S</button>
+            <button class="fx-chip active" data-cc-size="md">M</button>
+            <button class="fx-chip" data-cc-size="lg">L</button>
+          </div>
+        </div>
+      </div>
+      <div class="cc-transcript-list" id="ccTranscriptList">
+        <div class="cc-empty">Belum ada transkrip. Aktifkan CC untuk mulai mencatat percakapan.</div>
+      </div>
+      <div class="cc-export-row">
+        <button class="fx-chip" id="exportSrtBtn">Export .SRT</button>
+        <button class="fx-chip" id="exportTxtBtn">Export .TXT</button>
+      </div>
+    </div>
+
+    <!-- REACTIONS & RAISE HAND POPOVER -->
+    <div class="studio-popover reactions-popover glass-panel hidden" id="reactionsPopover">
+      <div class="hud-header">
+        <div class="hud-title">
+          <span class="hud-dot"></span>
+          <span>Reaksi &amp; Raise Hand</span>
+        </div>
+      </div>
+      <div class="reaction-picker" id="reactionPicker">
+        <button class="reaction-btn" data-emoji="👏" title="Tepuk Tangan">👏</button>
+        <button class="reaction-btn" data-emoji="🔥" title="Keren">🔥</button>
+        <button class="reaction-btn" data-emoji="❤️" title="Suka">❤️</button>
+        <button class="reaction-btn" data-emoji="😂" title="Lucu">😂</button>
+        <button class="reaction-btn" data-emoji="👍" title="Setuju">👍</button>
+      </div>
+      <div class="fx-row">
+        <button class="fx-chip hand-btn" id="raiseHandBtn">✋ Angkat Tangan</button>
       </div>
     </div>
 
@@ -179,6 +327,41 @@
             <rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
           </svg>
           <span>Screen</span>
+        </button>
+
+        <button class="control-btn" id="toggleFxBtn" title="Background AR & Video FX">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/>
+          </svg>
+          <span>AR FX</span>
+        </button>
+
+        <button class="control-btn" id="toggleAudioStudioBtn" title="RNNoise Audio Studio">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/>
+          </svg>
+          <span>Audio AI</span>
+        </button>
+
+        <button class="control-btn" id="toggleCcBtn" title="Live Subtitles / Closed Captions">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect width="20" height="14" x="2" y="5" rx="2"/><path d="M10 10.5a2 2 0 1 0 0 3"/><path d="M17 10.5a2 2 0 1 0 0 3"/>
+          </svg>
+          <span>CC</span>
+        </button>
+
+        <button class="control-btn" id="toggleReactionsBtn" title="Raise Hand & Reaksi Emoji">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/>
+          </svg>
+          <span>Reaksi</span>
+        </button>
+
+        <button class="control-btn" id="toggleRecordBtn" title="Rekam Meeting (Alvio Egress)">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/>
+          </svg>
+          <span>Rec</span>
         </button>
 
         <button class="control-btn" id="toggleChatBtn" title="Buka Pesan Data Channel">

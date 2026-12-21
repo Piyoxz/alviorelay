@@ -1,3 +1,4 @@
+use crate::bridge::MediaBridge;
 use crate::handler::{ws_upgrade_handler, SignalState};
 use crate::registry::RoomRegistry;
 use axum::{
@@ -6,9 +7,22 @@ use axum::{
     Router,
 };
 use serde_json::json;
+use std::sync::Arc;
 
 pub fn create_signaling_router(registry: RoomRegistry, node_id: String) -> Router {
-    let state = SignalState { registry, node_id };
+    create_signaling_router_with_bridge(registry, node_id, None)
+}
+
+pub fn create_signaling_router_with_bridge(
+    registry: RoomRegistry,
+    node_id: String,
+    media_bridge: Option<Arc<dyn MediaBridge>>,
+) -> Router {
+    let state = SignalState {
+        registry,
+        node_id,
+        media_bridge,
+    };
 
     Router::new()
         .route("/", get(root_handler))

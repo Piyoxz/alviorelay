@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/alvio-core",
+    "crates/alvio-audio",
     "crates/alvio-observe",
     "crates/alvio-protocol",
     "crates/alvio-signal",
@@ -17,27 +18,24 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 authors = ["AlvioRelay Contributors"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Piyoxz/alviorelay"
-homepage = "https://github.com/Piyoxz/alviorelay"
 
 [workspace.dependencies]
 # Internal workspace crates
 alvio-core = { path = "crates/alvio-core", version = "0.2.1" }
-alvio-observe = { path = "crates/alvio-observe", version = "0.1.0" }
-alvio-protocol = { path = "crates/alvio-protocol", version = "0.1.0" }
-alvio-signal = { path = "crates/alvio-signal", version = "0.1.0" }
-alvio-webrtc = { path = "crates/alvio-webrtc", version = "0.1.0" }
-alvio-sfu = { path = "crates/alvio-sfu", version = "0.1.0" }
-alvio-storage = { path = "crates/alvio-storage", version = "0.1.0" }
-alvio-egress = { path = "crates/alvio-egress", version = "0.1.0" }
-alvio-ingress = { path = "crates/alvio-ingress", version = "0.1.0" }
-alvio-hooks = { path = "crates/alvio-hooks", version = "0.1.0" }
-alvio-cluster = { path = "crates/alvio-cluster", version = "0.1.0" }
-alvio-client-core = { path = "crates/alvio-client-core", version = "0.1.0" }
+alvio-observe = { path = "crates/alvio-observe", version = "0.2.0" }
+alvio-protocol = { path = "crates/alvio-protocol", version = "0.2.0" }
+alvio-signal = { path = "crates/alvio-signal", version = "0.2.0" }
+alvio-webrtc = { path = "crates/alvio-webrtc", version = "0.2.0" }
+alvio-sfu = { path = "crates/alvio-sfu", version = "0.2.0" }
+alvio-storage = { path = "crates/alvio-storage", version = "0.2.0" }
+alvio-egress = { path = "crates/alvio-egress", version = "0.2.0" }
+alvio-ingress = { path = "crates/alvio-ingress", version = "0.2.0" }
+alvio-hooks = { path = "crates/alvio-hooks", version = "0.2.0" }
 
 # Third-party dependencies
 tokio = { version = "1.40", features = ["full"] }

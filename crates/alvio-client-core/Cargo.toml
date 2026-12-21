@@ -6,7 +6,6 @@ authors.workspace = true
 license.workspace = true
 description = "Cross-platform core client engine for AlvioRelay (Desktop, Mobile, Embedded)"
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 
 [dependencies]
@@ -21,7 +20,6 @@ tracing = { workspace = true }
 parking_lot = { workspace = true }
 async-trait = { workspace = true }
 uuid = { workspace = true }
-futures-util = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

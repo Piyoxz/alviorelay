@@ -6,13 +6,11 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 
 [dependencies]
 alvio-core = { workspace = true }
 alvio-webrtc = { workspace = true }
-alvio-sfu = { workspace = true }
 alvio-storage = { workspace = true }
 
 tokio = { workspace = true }
@@ -23,3 +21,6 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 serde = { workspace = true }
+
+[dev-dependencies]
+alvio-sfu = { workspace = true }

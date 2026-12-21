@@ -1,8 +1,15 @@
 use alvio_core::{AlvioConfig, AlvioResult};
+use alvio_egress::RecordingManager;
+use alvio_hooks::WebhookDispatcher;
 use alvio_observe::init_telemetry;
-use alvio_signal::{create_signaling_router, RoomRegistry};
+use alvio_relay::{create_egress_router, EgressApiState, SfuMediaEngine};
+use alvio_signal::{create_signaling_router_with_bridge, RoomRegistry};
+use alvio_storage::LocalStorage;
+use axum::Json;
 use clap::{Parser, Subcommand};
+use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tracing::{info, warn};
 
 #[derive(Parser, Debug)]
@@ -71,7 +78,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         Commands::Config => {
             let config = AlvioConfig::load_from_file_or_default(&config_path)?;
-            let json = serde_json::to_string_pretty(&config)?;
+            let json = serde_json::to_string_pretty(&config.redacted())?;
             println!("{json}");
         }
         Commands::Start { port } => {
@@ -119,19 +126,69 @@ fn print_banner(config: &AlvioConfig) {
 
 async fn run_server_lifecycle(config: &AlvioConfig) -> AlvioResult<()> {
     let registry = RoomRegistry::new(config.room.max_peers_per_room);
-    let signaling_app = create_signaling_router(registry.clone(), config.server.node_id.clone());
 
-    let rtc_addr = format!("{}:{}", config.server.bind_address, config.rtc.udp_port)
-        .parse()
-        .map_err(|e| alvio_core::AlvioError::Config(format!("Invalid RTC bind address: {e}")))?;
+    let rtc_addr = config.rtc_udp_socket_addr()?;
+    let external_ip: Option<IpAddr> = if config.rtc.use_external_ip {
+        config
+            .rtc
+            .external_ip
+            .as_deref()
+            .and_then(|s| s.parse().ok())
+    } else {
+        None
+    };
+
+    let media_engine = SfuMediaEngine::bind(rtc_addr, external_ip).await?;
+    let media_addr = media_engine.local_addr();
+    let media_handle = media_engine.spawn_media_loop();
+
+    let webhook_dispatcher = WebhookDispatcher::new(&config.webhooks);
+    if webhook_dispatcher.is_enabled() {
+        info!(
+            endpoint = ?config.webhooks.endpoint_url,
+            "Webhook dispatcher enabled"
+        );
+    }
+
+    media_engine.set_webhooks(webhook_dispatcher.clone());
+    media_engine.set_signaling_registry(registry.clone());
+
+    let storage = Arc::new(LocalStorage::new(&config.egress.local_storage_dir));
+    let recording_manager = Arc::new(RecordingManager::new(storage));
+    let egress_state = EgressApiState::new(
+        config.egress.enabled,
+        recording_manager,
+        media_engine.clone(),
+        webhook_dispatcher.clone(),
+    );
+    let egress_router = create_egress_router(egress_state);
+
+    let signaling_app = create_signaling_router_with_bridge(
+        registry.clone(),
+        config.server.node_id.clone(),
+        Some(Arc::new(media_engine.clone())),
+    );
 
     alvio_observe::init_server_start_time();
 
-    let whip_state =
-        alvio_ingress::WhipState::new(alvio_ingress::WhipRegistry::new(), registry, rtc_addr, None);
+    let whip_state = alvio_ingress::WhipState::new(
+        alvio_ingress::WhipRegistry::new(),
+        registry,
+        media_addr,
+        None,
+    );
     let whip_router = alvio_ingress::create_whip_router(whip_state);
+    let stats_engine = media_engine.clone();
     let app = signaling_app
         .nest("/whip", whip_router)
+        .nest("/api/egress", egress_router)
+        .route(
+            "/api/sfu/stats",
+            axum::routing::get(move || {
+                let engine = stats_engine.clone();
+                async move { Json(engine.stats()) }
+            }),
+        )
         .route(
             "/metrics",
             axum::routing::get(alvio_observe::metrics_handler),
@@ -146,7 +203,11 @@ async fn run_server_lifecycle(config: &AlvioConfig) -> AlvioResult<()> {
 
     info!(
         bind = %addr,
-        "Signaling, WHIP Ingress, Health, and Observability ready at http://{addr}/, ws://{addr}/ws, http://{addr}/whip/{{room_id}}, http://{addr}/metrics, http://{addr}/health, and http://{addr}/ready"
+        udp_media = %media_addr,
+        egress_enabled = config.egress.enabled,
+        egress_dir = %config.egress.local_storage_dir,
+        "Signaling, SFU UDP Media Engine, WHIP Ingress, Egress API ({}), Health, and Observability ready at http://{addr}/, ws://{addr}/ws, http://{addr}/whip/{{room_id}}, http://{addr}/api/egress, http://{addr}/api/sfu/stats, http://{addr}/metrics, http://{addr}/health, and http://{addr}/ready",
+        if config.egress.enabled { "enabled" } else { "standby" }
     );
 
     axum::serve(listener, app)
@@ -158,6 +219,7 @@ async fn run_server_lifecycle(config: &AlvioConfig) -> AlvioResult<()> {
         .await
         .map_err(|e| alvio_core::AlvioError::Internal(format!("Server error: {e}")))?;
 
+    media_handle.abort();
     info!("Disconnecting peers and flushing remaining telemetry...");
     info!("AlvioRelay shutdown completed cleanly.");
 

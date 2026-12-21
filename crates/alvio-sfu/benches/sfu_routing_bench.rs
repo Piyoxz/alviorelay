@@ -89,6 +89,17 @@ fn bench_sfu_routing_fanout(c: &mut Criterion) {
                 black_box(forwarded);
             });
         });
+
+        let mut reusable = Vec::with_capacity(*consumer_count);
+        group.bench_function(
+            format!("fanout_{}_consumers_zero_alloc", consumer_count),
+            |b| {
+                b.iter(|| {
+                    router.route_packet_into(black_box(&packet), false, &mut reusable);
+                    black_box(&reusable);
+                });
+            },
+        );
     }
 
     group.finish();

@@ -6,8 +6,11 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
+
+[lib]
+name = "alvio_relay"
+path = "src/lib.rs"
 
 [[bin]]
 name = "alvio-relay"
@@ -19,9 +22,20 @@ alvio-observe = { workspace = true }
 alvio-protocol = { workspace = true }
 alvio-signal = { workspace = true }
 alvio-ingress = { workspace = true }
+alvio-webrtc = { workspace = true }
+alvio-sfu = { workspace = true }
+alvio-hooks = { workspace = true }
+alvio-egress = { workspace = true }
+alvio-storage = { workspace = true }
 
 tokio = { workspace = true }
 clap = { workspace = true }
 tracing = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 axum = { workspace = true }
+dashmap = { workspace = true }
+parking_lot = { workspace = true }
+
+[dev-dependencies]
+str0m = { workspace = true }

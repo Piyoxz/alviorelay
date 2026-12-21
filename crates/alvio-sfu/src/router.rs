@@ -1,7 +1,8 @@
+use crate::dynacast::LayerDemand;
 use crate::feedback::{KeyframeController, KeyframeKind};
 use crate::nack::NackBuffer;
 use crate::track::{StreamConsumer, StreamSource};
-use alvio_core::StreamLayer;
+use alvio_core::{PeerId, StreamLayer};
 use alvio_webrtc::AlvioRtpPacket;
 use dashmap::DashMap;
 use std::sync::Arc;
@@ -118,6 +119,33 @@ impl RtpRouter {
         false
     }
 
+    /// Pauses forwarding for a consumer without tearing down its subscription state.
+    pub fn pause_consumer(&self, source_ssrc: u32, consumer_id: &str) -> bool {
+        self.set_consumer_active(source_ssrc, consumer_id, false)
+    }
+
+    /// Resumes forwarding for a previously paused consumer.
+    pub fn resume_consumer(&self, source_ssrc: u32, consumer_id: &str) -> bool {
+        self.set_consumer_active(source_ssrc, consumer_id, true)
+    }
+
+    fn set_consumer_active(&self, source_ssrc: u32, consumer_id: &str, active: bool) -> bool {
+        let primary_ssrc = self
+            .ssrc_to_primary
+            .get(&source_ssrc)
+            .map(|r| *r)
+            .unwrap_or(source_ssrc);
+        if let Some(consumer_list) = self.consumers.get(&primary_ssrc) {
+            for consumer in consumer_list.iter() {
+                if consumer.consumer_id == consumer_id {
+                    consumer.set_active(active);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Routes an incoming RTP packet on the hot path.
     pub fn route_packet(&self, packet: &AlvioRtpPacket) -> Vec<AlvioRtpPacket> {
         self.route_packet_with_keyframe(packet, false)
@@ -129,6 +157,19 @@ impl RtpRouter {
         packet: &AlvioRtpPacket,
         is_keyframe: bool,
     ) -> Vec<AlvioRtpPacket> {
+        let mut forwarded = Vec::new();
+        self.route_packet_into(packet, is_keyframe, &mut forwarded);
+        forwarded
+    }
+
+    /// Zero-allocation steady-state hot path: clears and refills caller-owned `out` buffer.
+    pub fn route_packet_into(
+        &self,
+        packet: &AlvioRtpPacket,
+        is_keyframe: bool,
+        out: &mut Vec<AlvioRtpPacket>,
+    ) {
+        out.clear();
         let packet_ssrc = packet.header.ssrc;
 
         if let Some(buffer) = self.nack_buffers.get(&packet_ssrc) {
@@ -149,18 +190,59 @@ impl RtpRouter {
             StreamLayer::High
         };
 
-        let mut forwarded = Vec::new();
         if let Some(consumer_list) = self.consumers.get(&primary_ssrc) {
-            forwarded.reserve(consumer_list.len());
+            if out.capacity() < consumer_list.len() {
+                out.reserve(consumer_list.len() - out.capacity());
+            }
             for consumer in consumer_list.iter() {
                 if consumer.should_forward(packet_layer, is_keyframe) {
-                    let rewritten = consumer.rewrite_packet(packet);
-                    forwarded.push(rewritten);
+                    out.push(consumer.rewrite_packet(packet));
                 }
             }
         }
+    }
 
-        forwarded
+    /// Zero-allocation steady-state hot path producing `(subscriber_peer_id, rewritten_packet)`.
+    pub fn route_packet_with_targets_into(
+        &self,
+        packet: &AlvioRtpPacket,
+        is_keyframe: bool,
+        out: &mut Vec<(PeerId, AlvioRtpPacket)>,
+    ) {
+        out.clear();
+        let packet_ssrc = packet.header.ssrc;
+
+        if let Some(buffer) = self.nack_buffers.get(&packet_ssrc) {
+            buffer.put(packet.clone());
+        }
+
+        let primary_ssrc = self
+            .ssrc_to_primary
+            .get(&packet_ssrc)
+            .map(|r| *r)
+            .unwrap_or(packet_ssrc);
+
+        let packet_layer = if let Some(source) = self.sources.get(&primary_ssrc) {
+            source
+                .layer_for_ssrc(packet_ssrc)
+                .unwrap_or(StreamLayer::High)
+        } else {
+            StreamLayer::High
+        };
+
+        if let Some(consumer_list) = self.consumers.get(&primary_ssrc) {
+            if out.capacity() < consumer_list.len() {
+                out.reserve(consumer_list.len() - out.capacity());
+            }
+            for consumer in consumer_list.iter() {
+                if consumer.should_forward(packet_layer, is_keyframe) {
+                    out.push((
+                        consumer.subscriber_peer_id.clone(),
+                        consumer.rewrite_packet(packet),
+                    ));
+                }
+            }
+        }
     }
 
     /// Handle NACK retransmission request: retrieves cached packets from the source ring buffer.
@@ -198,6 +280,45 @@ impl RtpRouter {
             .map(|r| *r)
             .unwrap_or(source_ssrc);
         self.consumers.get(&primary_ssrc).map_or(0, |c| c.len())
+    }
+
+    /// Returns the number of currently active (non-paused) consumers for `source_ssrc`.
+    pub fn active_consumer_count(&self, source_ssrc: u32) -> usize {
+        let primary_ssrc = self
+            .ssrc_to_primary
+            .get(&source_ssrc)
+            .map(|r| *r)
+            .unwrap_or(source_ssrc);
+        self.consumers
+            .get(&primary_ssrc)
+            .map_or(0, |list| list.iter().filter(|c| c.is_active()).count())
+    }
+
+    /// Returns `true` if at least one active consumer is subscribed to `source_ssrc`.
+    pub fn source_has_active_consumers(&self, source_ssrc: u32) -> bool {
+        self.active_consumer_count(source_ssrc) > 0
+    }
+
+    /// Aggregates simulcast layer demand across all active consumers of `source_ssrc`.
+    pub fn layer_demand(&self, source_ssrc: u32) -> LayerDemand {
+        let primary_ssrc = self
+            .ssrc_to_primary
+            .get(&source_ssrc)
+            .map(|r| *r)
+            .unwrap_or(source_ssrc);
+        let mut demand = LayerDemand::default();
+        if let Some(list) = self.consumers.get(&primary_ssrc) {
+            for consumer in list.iter() {
+                if consumer.is_active() {
+                    match consumer.target_layer() {
+                        StreamLayer::Low => demand.low = true,
+                        StreamLayer::Medium => demand.medium = true,
+                        StreamLayer::High => demand.high = true,
+                    }
+                }
+            }
+        }
+        demand
     }
 }
 

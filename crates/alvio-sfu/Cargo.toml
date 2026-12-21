@@ -1,13 +1,16 @@
 [package]
 name = "alvio-sfu"
-description = "Selective Forwarding Unit (SFU) hot-path RTP packet routing, NACK buffering, PLI/FIR keyframe control, and simulcast for AlvioRelay"
-version.workspace = true
+description = "Anti-lag Selective Forwarding Unit (SFU) with zero-alloc RTP routing, Dynacast, Active Speaker detection, adaptive simulcast, NACK, and MOS quality metrics"
+version = "0.2.0"
 edition.workspace = true
+rust-version = "1.80"
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
+documentation = "https://docs.rs/alvio-sfu"
 readme = "README.md"
+keywords = ["webrtc", "sfu", "rtp", "simulcast", "streaming"]
+categories = ["network-programming", "multimedia"]
 
 [dependencies]
 alvio-core = { workspace = true }
@@ -16,6 +19,7 @@ alvio-webrtc = { workspace = true }
 bytes = { workspace = true }
 dashmap = { workspace = true }
 parking_lot = { workspace = true }
+serde = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
 

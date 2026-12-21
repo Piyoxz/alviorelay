@@ -6,11 +6,9 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 
 [dependencies]
-alvio-core = { workspace = true }
 
 tokio = { workspace = true }
 bytes = { workspace = true }

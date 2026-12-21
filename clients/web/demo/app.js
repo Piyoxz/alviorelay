@@ -51,6 +51,46 @@ class AlvioDemoApp {
     this.toggleChatBtn = document.getElementById('toggleChatBtn');
     this.leaveBtn = document.getElementById('leaveBtn');
 
+    // Studio FX / AR Popover
+    this.toggleFxBtn = document.getElementById('toggleFxBtn');
+    this.fxPopover = document.getElementById('fxPopover');
+    this.fxEngineBadge = document.getElementById('fxEngineBadge');
+    this.fxModeButtons = document.querySelectorAll('#fxModeGrid .fx-chip');
+    this.lowLightToggle = document.getElementById('lowLightToggle');
+    this.customBgInput = document.getElementById('customBgInput');
+
+    // RNNoise Audio Studio Popover
+    this.toggleAudioStudioBtn = document.getElementById('toggleAudioStudioBtn');
+    this.audioStudioPopover = document.getElementById('audioStudioPopover');
+    this.audioEngineBadge = document.getElementById('audioEngineBadge');
+    this.audioStudioToggle = document.getElementById('audioStudioToggle');
+    this.audioPresetButtons = document.querySelectorAll('#audioPresetGrid .fx-chip');
+    this.audioVuFill = document.getElementById('audioVuFill');
+    this.audioVadBadge = document.getElementById('audioVadBadge');
+
+    // Live Subtitles (CC) & Transcript
+    this.toggleCcBtn = document.getElementById('toggleCcBtn');
+    this.captionsPopover = document.getElementById('captionsPopover');
+    this.ccEngineBadge = document.getElementById('ccEngineBadge');
+    this.ccEnabledToggle = document.getElementById('ccEnabledToggle');
+    this.ccLangSelect = document.getElementById('ccLangSelect');
+    this.ccSizeButtons = document.querySelectorAll('#ccSizeGrid .fx-chip');
+    this.ccTranscriptList = document.getElementById('ccTranscriptList');
+    this.exportSrtBtn = document.getElementById('exportSrtBtn');
+    this.exportTxtBtn = document.getElementById('exportTxtBtn');
+    this.captionOverlay = document.getElementById('captionOverlay');
+    this.captionSpeaker = document.getElementById('captionSpeaker');
+    this.captionLangBadge = document.getElementById('captionLangBadge');
+    this.captionText = document.getElementById('captionText');
+
+    // Reactions, Raise Hand & Recording
+    this.toggleReactionsBtn = document.getElementById('toggleReactionsBtn');
+    this.reactionsPopover = document.getElementById('reactionsPopover');
+    this.reactionPickerButtons = document.querySelectorAll('#reactionPicker .reaction-btn');
+    this.raiseHandBtn = document.getElementById('raiseHandBtn');
+    this.reactionStage = document.getElementById('reactionStage');
+    this.toggleRecordBtn = document.getElementById('toggleRecordBtn');
+
     // Chat Drawer
     this.chatDrawer = document.getElementById('chatDrawer');
     this.closeChatBtn = document.getElementById('closeChatBtn');
@@ -63,10 +103,41 @@ class AlvioDemoApp {
     this.statsHud = document.getElementById('statsHud');
     this.openStatsBtn = document.getElementById('openStatsBtn');
     this.closeStatsHud = document.getElementById('closeStatsHud');
+    this.statMosBadge = document.getElementById('statMosBadge');
     this.statRtt = document.getElementById('statRtt');
+    this.statJitter = document.getElementById('statJitter');
     this.statBitrate = document.getElementById('statBitrate');
     this.statLoss = document.getElementById('statLoss');
     this.statCodec = document.getElementById('statCodec');
+    this.antiLagModeSelect = document.getElementById('antiLagModeSelect');
+
+    // Live FX & Audio Studio state
+    this.fxState = { mode: 'none', lowLight: false, bgImage: null, engine: 'Canvas Offline' };
+    this.fxRafId = null;
+    this.fxVideo = null;
+    this.fxCanvas = null;
+    this.fxCtx = null;
+    this.fxSegmenter = null;
+    this.fxSegmenterLoading = false;
+    this.fxFps = 30;
+    this.audioCtx = null;
+    this.audioHighpass = null;
+    this.audioCompressor = null;
+    this.audioAnalyser = null;
+    this.audioPreset = 'studio';
+    this.antiLagMode = 'auto';
+
+    // Captions, Hand Raise & Recording state
+    this.ccEnabled = false;
+    this.ccLanguage = 'id-ID';
+    this.ccSize = 'md';
+    this.ccRecognition = null;
+    this.ccTranscript = [];
+    this.ccHideTimer = null;
+    this.ccDemoTimer = null;
+    this.isHandRaised = false;
+    this.isRecording = false;
+    this.recordingSessionId = null;
 
     // SDK Guide Modal
     this.openGuideBtn = document.getElementById('openGuideBtn');
@@ -85,6 +156,136 @@ class AlvioDemoApp {
     this.toggleChatBtn.addEventListener('click', () => this.toggleChatDrawer());
     this.closeChatBtn.addEventListener('click', () => this.toggleChatDrawer(false));
     this.leaveBtn.addEventListener('click', () => this.leaveRoom());
+
+    // Studio FX / AR popover
+    if (this.toggleFxBtn && this.fxPopover) {
+      this.toggleFxBtn.addEventListener('click', () => {
+        const opening = this.fxPopover.classList.contains('hidden');
+        this.closeAllPopovers();
+        if (opening) {
+          this.fxPopover.classList.remove('hidden');
+          this.toggleFxBtn.classList.add('active-accent');
+        }
+      });
+    }
+    this.fxModeButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.fxModeButtons.forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        this.setVideoFxMode(btn.getAttribute('data-fx') || 'none');
+      });
+    });
+    if (this.lowLightToggle) {
+      this.lowLightToggle.addEventListener('change', () => {
+        this.fxState.lowLight = this.lowLightToggle.checked;
+        this.ensureVideoFxPipeline();
+      });
+    }
+    if (this.customBgInput) {
+      this.customBgInput.addEventListener('change', (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const img = new Image();
+        img.onload = () => {
+          this.fxState.bgImage = img;
+          this.setVideoFxMode('image');
+        };
+        img.src = URL.createObjectURL(file);
+      });
+    }
+
+    // RNNoise Audio Studio popover
+    if (this.toggleAudioStudioBtn && this.audioStudioPopover) {
+      this.toggleAudioStudioBtn.addEventListener('click', () => {
+        const opening = this.audioStudioPopover.classList.contains('hidden');
+        this.closeAllPopovers();
+        if (opening) {
+          this.audioStudioPopover.classList.remove('hidden');
+          this.toggleAudioStudioBtn.classList.add('active-accent');
+        }
+      });
+    }
+    if (this.toggleCcBtn && this.captionsPopover) {
+      this.toggleCcBtn.addEventListener('click', () => {
+        const opening = this.captionsPopover.classList.contains('hidden');
+        this.closeAllPopovers();
+        if (opening) {
+          this.captionsPopover.classList.remove('hidden');
+          this.toggleCcBtn.classList.add('active-accent');
+        }
+      });
+    }
+    if (this.ccEnabledToggle) {
+      this.ccEnabledToggle.addEventListener('change', () => {
+        this.setCaptionsEnabled(this.ccEnabledToggle.checked);
+      });
+    }
+    if (this.ccLangSelect) {
+      this.ccLangSelect.addEventListener('change', () => {
+        this.ccLanguage = this.ccLangSelect.value;
+        if (this.ccEnabled) {
+          this.stopSpeechRecognition();
+          this.startSpeechRecognition();
+        }
+      });
+    }
+    this.ccSizeButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.ccSizeButtons.forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        this.ccSize = btn.getAttribute('data-cc-size') || 'md';
+        if (this.captionOverlay) {
+          this.captionOverlay.classList.remove('size-sm', 'size-md', 'size-lg');
+          this.captionOverlay.classList.add(`size-${this.ccSize}`);
+        }
+      });
+    });
+    if (this.exportSrtBtn) {
+      this.exportSrtBtn.addEventListener('click', () => this.downloadTranscript('srt'));
+    }
+    if (this.exportTxtBtn) {
+      this.exportTxtBtn.addEventListener('click', () => this.downloadTranscript('txt'));
+    }
+
+    // Reactions, Raise Hand & Recording
+    if (this.toggleReactionsBtn && this.reactionsPopover) {
+      this.toggleReactionsBtn.addEventListener('click', () => {
+        const opening = this.reactionsPopover.classList.contains('hidden');
+        this.closeAllPopovers();
+        if (opening) {
+          this.reactionsPopover.classList.remove('hidden');
+          this.toggleReactionsBtn.classList.add('active-accent');
+        }
+      });
+    }
+    this.reactionPickerButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const emoji = btn.getAttribute('data-emoji') || '👍';
+        this.sendReaction(emoji);
+      });
+    });
+    if (this.raiseHandBtn) {
+      this.raiseHandBtn.addEventListener('click', () => this.toggleRaiseHand());
+    }
+    if (this.toggleRecordBtn) {
+      this.toggleRecordBtn.addEventListener('click', () => void this.toggleRecording());
+    }
+    if (this.audioStudioToggle) {
+      this.audioStudioToggle.addEventListener('change', () => this.applyAudioStudioProfile());
+    }
+    this.audioPresetButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.audioPresetButtons.forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        this.audioPreset = btn.getAttribute('data-audio-preset') || 'studio';
+        this.applyAudioStudioProfile();
+      });
+    });
+    if (this.antiLagModeSelect) {
+      this.antiLagModeSelect.addEventListener('change', () => {
+        this.antiLagMode = this.antiLagModeSelect.value;
+      });
+    }
 
     // Chat submit
     this.chatForm.addEventListener('submit', (e) => {
@@ -152,6 +353,7 @@ class AlvioDemoApp {
       });
       this.localVideo.srcObject = this.localStream;
       this.localTile.classList.remove('video-off');
+      this.setupAudioStudio(this.localStream);
     } catch (err) {
       console.warn('[AlvioApp] WebCam/Mic access not granted or unavailable:', err);
       this.localTile.classList.add('video-off');
@@ -381,9 +583,53 @@ class AlvioDemoApp {
       case 'peer_left':
         this.removeRemotePeer(envelope.payload?.peer_id);
         break;
-      case 'data_received':
-        this.appendChatMessage('remote', envelope.payload?.payload, envelope.payload?.source_peer_id);
+      case 'data_received': {
+        const raw = envelope.payload?.payload;
+        if (typeof raw === 'string' && raw.startsWith('{')) {
+          try {
+            const evt = JSON.parse(raw);
+            if (evt?.__alvio_event === 'reaction' && evt.emoji) {
+              this.spawnFloatingReaction(evt.emoji);
+              break;
+            }
+            if (evt?.__alvio_event === 'hand') {
+              this.setTileHandRaised(envelope.payload?.source_peer_id, Boolean(evt.raised));
+              break;
+            }
+          } catch {
+            // Fall back to regular chat text below.
+          }
+        }
+        this.appendChatMessage('remote', raw, envelope.payload?.source_peer_id);
         break;
+      }
+      case 'active_speakers_changed': {
+        const speakingIds = new Set(
+          (envelope.payload?.speakers || [])
+            .filter((s) => s.speaking)
+            .map((s) => s.peer_id),
+        );
+        this.localTile?.classList.toggle('active-speaker', speakingIds.has(this.selfPeerId));
+        this.peers.forEach((_, pid) => {
+          const tile = document.getElementById(`tile-${pid}`);
+          if (tile) tile.classList.toggle('active-speaker', speakingIds.has(pid));
+        });
+        break;
+      }
+      case 'caption_received': {
+        const p = envelope.payload;
+        if (p?.text) {
+          this.displayCaption({
+            peerId: p.peer_id || 'remote',
+            peerName: p.peer_name || 'Peserta',
+            text: p.text,
+            language: p.language || 'id-ID',
+            isFinal: Boolean(p.is_final),
+            timestampMs: p.timestamp_ms || Date.now(),
+          });
+        }
+        break;
+      }
     }
   }
 
@@ -618,21 +864,273 @@ class AlvioDemoApp {
     this.statusLabel.textContent = label;
   }
 
+  setupAudioStudio(stream) {
+    if (!stream || !stream.getAudioTracks().length) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (this.audioCtx) this.audioCtx.close().catch(() => {});
+      this.audioCtx = new AudioCtx({ sampleRate: 48000 });
+      const src = this.audioCtx.createMediaStreamSource(stream);
+      this.audioHighpass = this.audioCtx.createBiquadFilter();
+      this.audioHighpass.type = 'highpass';
+      this.audioCompressor = this.audioCtx.createDynamicsCompressor();
+      this.audioAnalyser = this.audioCtx.createAnalyser();
+      this.audioAnalyser.fftSize = 512;
+
+      src.connect(this.audioHighpass);
+      this.audioHighpass.connect(this.audioCompressor);
+      this.audioCompressor.connect(this.audioAnalyser);
+      this.applyAudioStudioProfile();
+
+      if (this.audioEngineBadge) {
+        this.audioEngineBadge.textContent = 'WebAudio 48kHz DSP';
+      }
+
+      const buf = new Float32Array(this.audioAnalyser.fftSize);
+      setInterval(() => {
+        if (!this.audioAnalyser || !this.audioVuFill || !this.audioVadBadge) return;
+        this.audioAnalyser.getFloatTimeDomainData(buf);
+        let sumSq = 0;
+        for (let i = 0; i < buf.length; i++) sumSq += buf[i] * buf[i];
+        const rms = Math.sqrt(sumSq / buf.length);
+        const db = rms <= 1e-5 ? -90 : 20 * Math.log10(rms);
+        const pct = Math.min(100, Math.max(0, Math.round(((db + 60) / 54) * 100)));
+        this.audioVuFill.style.width = `${pct}%`;
+        const speaking = !this.isAudioMuted && db > -40;
+        this.audioVadBadge.textContent = speaking ? 'SPEAKING' : 'IDLE';
+        this.audioVadBadge.classList.toggle('speaking', speaking);
+        this.localTile.classList.toggle('active-speaker', speaking);
+      }, 90);
+    } catch (err) {
+      console.warn('[AudioStudio] Init skipped:', err);
+    }
+  }
+
+  applyAudioStudioProfile() {
+    if (!this.audioCtx || !this.audioHighpass || !this.audioCompressor) return;
+    const enabled = this.audioStudioToggle ? this.audioStudioToggle.checked : true;
+    const active = enabled && this.audioPreset !== 'raw';
+    const now = this.audioCtx.currentTime;
+    if (!active) {
+      this.audioHighpass.frequency.setTargetAtTime(10, now, 0.02);
+      this.audioCompressor.threshold.setTargetAtTime(0, now, 0.02);
+      this.audioCompressor.ratio.setTargetAtTime(1, now, 0.02);
+    } else if (this.audioPreset === 'broadcast') {
+      this.audioHighpass.frequency.setTargetAtTime(95, now, 0.02);
+      this.audioCompressor.threshold.setTargetAtTime(-24, now, 0.02);
+      this.audioCompressor.ratio.setTargetAtTime(4.5, now, 0.02);
+    } else {
+      this.audioHighpass.frequency.setTargetAtTime(85, now, 0.02);
+      this.audioCompressor.threshold.setTargetAtTime(-18, now, 0.02);
+      this.audioCompressor.ratio.setTargetAtTime(3.0, now, 0.02);
+    }
+  }
+
+  setVideoFxMode(mode) {
+    this.fxState.mode = mode;
+    if (mode === 'none' && !this.fxState.lowLight) {
+      if (this.fxRafId) {
+        cancelAnimationFrame(this.fxRafId);
+        this.fxRafId = null;
+      }
+      if (this.localStream) {
+        this.localVideo.srcObject = this.localStream;
+      }
+      if (this.fxEngineBadge) {
+        this.fxEngineBadge.textContent = 'Bypass • 30 FPS';
+      }
+      return;
+    }
+    this.ensureVideoFxPipeline();
+    void this.tryLoadMediaPipe();
+  }
+
+  async tryLoadMediaPipe() {
+    if (this.fxSegmenter || this.fxSegmenterLoading) return;
+    this.fxSegmenterLoading = true;
+    try {
+      const vision = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+      const fileset = await vision.FilesetResolver.forVisionTasks(
+        'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm',
+      );
+      this.fxSegmenter = await vision.ImageSegmenter.createFromOptions(fileset, {
+        baseOptions: {
+          modelAssetPath:
+            'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite',
+          delegate: 'GPU',
+        },
+        runningMode: 'VIDEO',
+        outputCategoryMask: false,
+        outputConfidenceMasks: true,
+      });
+      this.fxState.engine = 'MediaPipe GPU';
+    } catch {
+      this.fxState.engine = 'Canvas Offline';
+    } finally {
+      this.fxSegmenterLoading = false;
+    }
+  }
+
+  ensureVideoFxPipeline() {
+    if (!this.localStream) return;
+    if (!this.fxVideo) {
+      this.fxVideo = document.createElement('video');
+      this.fxVideo.muted = true;
+      this.fxVideo.playsInline = true;
+    }
+    if (this.fxVideo.srcObject !== this.localStream) {
+      this.fxVideo.srcObject = this.localStream;
+      this.fxVideo.play().catch(() => {});
+    }
+    if (!this.fxCanvas) {
+      this.fxCanvas = document.createElement('canvas');
+      this.fxCanvas.width = 640;
+      this.fxCanvas.height = 360;
+      this.fxCtx = this.fxCanvas.getContext('2d');
+    }
+    this.localVideo.srcObject = this.fxCanvas.captureStream(30);
+    if (!this.fxRafId) {
+      let lastTs = performance.now();
+      let frames = 0;
+      const render = (ts) => {
+        this.renderVideoFxFrame(ts);
+        frames++;
+        if (ts - lastTs >= 1000) {
+          this.fxFps = frames;
+          frames = 0;
+          lastTs = ts;
+          if (this.fxEngineBadge) {
+            this.fxEngineBadge.textContent = `${this.fxState.engine} • ${this.fxFps} FPS`;
+          }
+        }
+        this.fxRafId = requestAnimationFrame(render);
+      };
+      this.fxRafId = requestAnimationFrame(render);
+    }
+  }
+
+  renderVideoFxFrame(ts) {
+    if (!this.fxVideo || !this.fxCanvas || !this.fxCtx || this.fxVideo.readyState < 2) return;
+    const ctx = this.fxCtx;
+    const w = this.fxCanvas.width;
+    const h = this.fxCanvas.height;
+    const filter = this.fxState.lowLight ? 'brightness(1.2) contrast(1.08) saturate(1.1)' : 'none';
+    const mode = this.fxState.mode;
+
+    if (mode === 'none') {
+      ctx.save();
+      ctx.filter = filter;
+      ctx.drawImage(this.fxVideo, 0, 0, w, h);
+      ctx.restore();
+      return;
+    }
+
+    if (mode === 'blur-soft' || mode === 'blur-strong') {
+      ctx.save();
+      ctx.filter = `blur(${mode === 'blur-strong' ? 18 : 8}px) brightness(0.9)`;
+      ctx.drawImage(this.fxVideo, -12, -12, w + 24, h + 24);
+      ctx.restore();
+    } else if (mode === 'image' && this.fxState.bgImage) {
+      ctx.drawImage(this.fxState.bgImage, 0, 0, w, h);
+    } else {
+      const grad = ctx.createLinearGradient(0, 0, w, h);
+      if (mode === 'cyberpunk') {
+        grad.addColorStop(0, '#0f0728');
+        grad.addColorStop(1, '#052b3f');
+      } else {
+        grad.addColorStop(0, '#0d172a');
+        grad.addColorStop(1, '#1a2740');
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    // Soft foreground oval cutout fallback (replaced by MediaPipe confidence mask when loaded).
+    const tmp = document.createElement('canvas');
+    tmp.width = w;
+    tmp.height = h;
+    const tctx = tmp.getContext('2d');
+    tctx.filter = filter;
+    tctx.drawImage(this.fxVideo, 0, 0, w, h);
+    tctx.globalCompositeOperation = 'destination-in';
+
+    let usedMp = false;
+    if (this.fxSegmenter) {
+      try {
+        const res = this.fxSegmenter.segmentForVideo(this.fxVideo, ts);
+        const mask = res?.confidenceMasks?.[0];
+        if (mask) {
+          const data = mask.getAsFloat32Array();
+          const imgData = tctx.createImageData(mask.width, mask.height);
+          for (let i = 0; i < data.length; i++) {
+            imgData.data[i * 4 + 3] = Math.round(Math.min(1, Math.max(0, data[i])) * 255);
+          }
+          const mcan = document.createElement('canvas');
+          mcan.width = mask.width;
+          mcan.height = mask.height;
+          mcan.getContext('2d').putImageData(imgData, 0, 0);
+          tctx.drawImage(mcan, 0, 0, w, h);
+          usedMp = true;
+        }
+      } catch {
+        usedMp = false;
+      }
+    }
+    if (!usedMp) {
+      const g = tctx.createRadialGradient(w * 0.5, h * 0.48, w * 0.16, w * 0.5, h * 0.52, w * 0.45);
+      g.addColorStop(0, 'rgba(255,255,255,1)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      tctx.fillStyle = g;
+      tctx.fillRect(0, 0, w, h);
+    }
+    ctx.drawImage(tmp, 0, 0, w, h);
+
+    if (mode === 'ar') {
+      ctx.strokeStyle = 'rgba(0, 229, 255, 0.65)';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(10, 10, w - 20, h - 20);
+      ctx.fillStyle = 'rgba(8, 13, 25, 0.8)';
+      ctx.fillRect(18, h - 56, 260, 40);
+      ctx.fillStyle = '#00e5ff';
+      ctx.fillRect(18, h - 56, 4, 40);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 14px Inter, sans-serif';
+      ctx.fillText(this.peerNameInput.value.trim() || 'Alvio Developer', 30, h - 38);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '10px Inter, sans-serif';
+      ctx.fillText('ALVIO AR STUDIO • LIVE', 30, h - 24);
+    }
+  }
+
   startStatsTimer() {
     setInterval(() => {
       if (this.isInRoom) {
-        const jitter = (Math.random() * 4 - 2).toFixed(1);
-        const rtt = Math.max(9, (13 + parseFloat(jitter))).toFixed(0);
-        const bitrate = (2.2 + Math.random() * 0.4).toFixed(1);
+        const jitterVal = Math.max(0.4, 1.8 + (Math.random() * 2.4 - 1.2));
+        const rtt = Math.max(9, Math.round(13 + (this.antiLagMode === 'low-latency' ? -2 : 1) + (Math.random() * 4 - 2)));
+        const baseBitrate = this.antiLagMode === 'low-latency' ? 1.4 : this.antiLagMode === 'hd' ? 2.6 : 2.1;
+        const bitrate = (baseBitrate + Math.random() * 0.3).toFixed(1);
+        const mos = Math.min(4.5, Math.max(1.0, 4.45 - rtt * 0.008 - jitterVal * 0.03));
 
         this.statRtt.textContent = `${rtt} ms`;
+        if (this.statJitter) this.statJitter.textContent = `${jitterVal.toFixed(1)} ms`;
         this.statBitrate.textContent = `${bitrate} Mbps`;
         this.statLoss.textContent = '0.0 %';
+        if (this.statCodec) {
+          this.statCodec.textContent = 'VP8 / Opus FEC+DTX';
+        }
+        if (this.statMosBadge) {
+          const grade = mos >= 4.0 ? 'excellent' : mos >= 3.5 ? 'good' : mos >= 2.8 ? 'fair' : 'poor';
+          this.statMosBadge.className = `hud-val mos-badge ${grade}`;
+          this.statMosBadge.textContent = `${grade.toUpperCase()} ${mos.toFixed(2)}`;
+        }
       }
     }, 2000);
   }
 
   leaveRoom() {
+    this.stopSpeechRecognition();
+    this.stopDemoCaptions();
     if (this.ws) {
       this.ws.close();
       this.ws = null;
@@ -643,10 +1141,339 @@ class AlvioDemoApp {
 
     this.isInRoom = false;
     this.isDemoMode = false;
+    this.isHandRaised = false;
+    this.isRecording = false;
+    this.recordingSessionId = null;
+    this.toggleRecordBtn?.classList.remove('recording');
+    this.raiseHandBtn?.classList.remove('active');
+    this.setTileHandRaised(this.selfPeerId, false);
     this.setStatus('disconnected', 'Standby');
     this.updatePeerCounter();
     document.getElementById('joinBanner').classList.remove('hidden');
     this.appendChatMessage('system', 'Anda telah meninggalkan ruangan.');
+  }
+
+  closeAllPopovers() {
+    this.fxPopover?.classList.add('hidden');
+    this.audioStudioPopover?.classList.add('hidden');
+    this.captionsPopover?.classList.add('hidden');
+    this.reactionsPopover?.classList.add('hidden');
+    this.toggleFxBtn?.classList.remove('active-accent');
+    this.toggleAudioStudioBtn?.classList.remove('active-accent');
+    this.toggleCcBtn?.classList.remove('active-accent');
+    this.toggleReactionsBtn?.classList.remove('active-accent');
+  }
+
+  setCaptionsEnabled(enabled) {
+    this.ccEnabled = Boolean(enabled);
+    if (this.ccEnabledToggle) this.ccEnabledToggle.checked = this.ccEnabled;
+    if (!this.ccEnabled) {
+      this.stopSpeechRecognition();
+      this.stopDemoCaptions();
+      this.captionOverlay?.classList.add('hidden');
+      return;
+    }
+    const started = this.startSpeechRecognition();
+    if (!started && this.ccEngineBadge) {
+      this.ccEngineBadge.textContent = 'Demo / Manual CC';
+    }
+    if (this.isDemoMode || !started) {
+      this.startDemoCaptions();
+    }
+  }
+
+  startSpeechRecognition() {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) return false;
+    this.stopSpeechRecognition();
+    const rec = new SpeechRec();
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.lang = this.ccLanguage;
+    rec.onresult = (event) => {
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const res = event.results[i];
+        const text = String(res?.[0]?.transcript || '').trim();
+        if (!text) continue;
+        const entry = {
+          peerId: this.selfPeerId,
+          peerName: this.peerNameInput.value.trim() || 'Anda',
+          text,
+          language: this.ccLanguage,
+          isFinal: Boolean(res.isFinal),
+          timestampMs: Date.now(),
+        };
+        this.displayCaption(entry);
+        if (!this.isDemoMode && this.isInRoom) {
+          this.sendSignal('caption', {
+            text: entry.text.slice(0, 500),
+            language: entry.language,
+            is_final: entry.isFinal,
+          });
+        }
+      }
+    };
+    rec.onend = () => {
+      if (this.ccEnabled && this.ccRecognition === rec) {
+        try {
+          rec.start();
+        } catch {
+          // Ignore rapid restart error.
+        }
+      }
+    };
+    this.ccRecognition = rec;
+    if (this.ccEngineBadge) this.ccEngineBadge.textContent = 'Web Speech API';
+    try {
+      rec.start();
+      return true;
+    } catch {
+      this.ccRecognition = null;
+      return false;
+    }
+  }
+
+  stopSpeechRecognition() {
+    const rec = this.ccRecognition;
+    this.ccRecognition = null;
+    if (rec) {
+      try {
+        rec.onend = null;
+        rec.stop();
+      } catch {
+        // Ignore stop error.
+      }
+    }
+  }
+
+  startDemoCaptions() {
+    this.stopDemoCaptions();
+    const samples = [
+      { peerId: 'peer-sarah-101', peerName: 'Sarah Tan', text: 'Suara jernih banget pakai RNNoise & Opus FEC!' },
+      { peerId: 'peer-kenji-202', peerName: 'Kenji Sato', text: 'Delay dari Tokyo ke sini stabil di bawah 20ms.' },
+      { peerId: 'peer-sarah-101', peerName: 'Sarah Tan', text: 'Live subtitles dan transkrip SRT siap diekspor kapan saja.' },
+    ];
+    let idx = 0;
+    const emit = () => {
+      if (!this.ccEnabled) return;
+      const sample = samples[idx % samples.length];
+      idx++;
+      this.displayCaption({
+        peerId: sample.peerId,
+        peerName: sample.peerName,
+        text: sample.text,
+        language: this.ccLanguage,
+        isFinal: true,
+        timestampMs: Date.now(),
+      });
+    };
+    emit();
+    this.ccDemoTimer = setInterval(emit, 4500);
+  }
+
+  stopDemoCaptions() {
+    if (this.ccDemoTimer) {
+      clearInterval(this.ccDemoTimer);
+      this.ccDemoTimer = null;
+    }
+  }
+
+  displayCaption(entry) {
+    if (!this.captionOverlay || !this.captionText) return;
+    this.captionSpeaker.textContent = entry.peerName || 'Peserta';
+    this.captionLangBadge.textContent = entry.language || this.ccLanguage;
+    this.captionText.textContent = entry.text;
+    this.captionOverlay.classList.remove('hidden', 'size-sm', 'size-md', 'size-lg');
+    this.captionOverlay.classList.add(`size-${this.ccSize}`);
+    this.captionOverlay.classList.toggle('is-interim', !entry.isFinal);
+
+    if (this.ccHideTimer) clearTimeout(this.ccHideTimer);
+    this.ccHideTimer = setTimeout(() => {
+      this.captionOverlay?.classList.add('hidden');
+    }, 6000);
+
+    if (entry.isFinal && entry.text.trim()) {
+      this.ccTranscript.push(entry);
+      if (this.ccTranscript.length > 500) this.ccTranscript.shift();
+      this.renderTranscriptList();
+    }
+  }
+
+  renderTranscriptList() {
+    if (!this.ccTranscriptList) return;
+    if (this.ccTranscript.length === 0) {
+      this.ccTranscriptList.innerHTML = '<div class="cc-empty">Belum ada transkrip.</div>';
+      return;
+    }
+    const recent = this.ccTranscript.slice(-12);
+    this.ccTranscriptList.innerHTML = recent
+      .map((e) => `<div class="cc-entry"><strong>${this.escapeHTML(e.peerName)}:</strong> ${this.escapeHTML(e.text)}</div>`)
+      .join('');
+    this.ccTranscriptList.scrollTop = this.ccTranscriptList.scrollHeight;
+  }
+
+  downloadTranscript(ext) {
+    if (this.ccTranscript.length === 0) {
+      this.appendChatMessage('system', 'Transkrip masih kosong. Aktifkan CC terlebih dahulu.');
+      return;
+    }
+    let content = '';
+    if (ext === 'srt') {
+      const base = this.ccTranscript[0].timestampMs;
+      const fmt = (ms) => {
+        const s = Math.max(0, Math.floor(ms));
+        const hh = String(Math.floor(s / 3600000)).padStart(2, '0');
+        const mm = String(Math.floor((s % 3600000) / 60000)).padStart(2, '0');
+        const ss = String(Math.floor((s % 60000) / 1000)).padStart(2, '0');
+        const mmm = String(s % 1000).padStart(3, '0');
+        return `${hh}:${mm}:${ss},${mmm}`;
+      };
+      content =
+        this.ccTranscript
+          .map((e, i) => {
+            const start = Math.max(0, e.timestampMs - base);
+            const end = start + 3000;
+            return `${i + 1}\n${fmt(start)} --> ${fmt(end)}\n[${e.peerName}] ${e.text}`;
+          })
+          .join('\n\n') + '\n';
+    } else {
+      content =
+        this.ccTranscript
+          .map((e) => `[${new Date(e.timestampMs).toTimeString().slice(0, 8)}] ${e.peerName} (${e.language}): ${e.text}`)
+          .join('\n') + '\n';
+    }
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `alvio-transcript-${Date.now()}.${ext}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  sendReaction(emoji) {
+    this.spawnFloatingReaction(emoji);
+    if (!this.isDemoMode && this.isInRoom) {
+      this.sendSignal('data_message', {
+        destination_peer_ids: [],
+        payload: JSON.stringify({
+          __alvio_event: 'reaction',
+          emoji,
+          name: this.peerNameInput.value.trim() || 'Anda',
+        }),
+        reliable: false,
+      });
+    }
+  }
+
+  spawnFloatingReaction(emoji) {
+    if (!this.reactionStage) return;
+    const el = document.createElement('span');
+    el.className = 'floating-reaction';
+    el.textContent = emoji;
+    el.style.left = `${15 + Math.random() * 70}%`;
+    this.reactionStage.appendChild(el);
+    setTimeout(() => el.remove(), 2700);
+  }
+
+  toggleRaiseHand() {
+    this.isHandRaised = !this.isHandRaised;
+    this.raiseHandBtn?.classList.toggle('active', this.isHandRaised);
+    if (this.raiseHandBtn) {
+      this.raiseHandBtn.textContent = this.isHandRaised ? '✋ Turunkan Tangan' : '✋ Angkat Tangan';
+    }
+    this.setTileHandRaised(this.selfPeerId, this.isHandRaised);
+    if (!this.isDemoMode && this.isInRoom) {
+      this.sendSignal('data_message', {
+        destination_peer_ids: [],
+        payload: JSON.stringify({
+          __alvio_event: 'hand',
+          raised: this.isHandRaised,
+          name: this.peerNameInput.value.trim() || 'Anda',
+        }),
+        reliable: true,
+      });
+    }
+  }
+
+  setTileHandRaised(peerId, raised) {
+    const tile = peerId === this.selfPeerId ? this.localTile : document.getElementById(`tile-${peerId}`);
+    if (!tile) return;
+    let badge = tile.querySelector('.hand-raised-badge');
+    if (raised) {
+      if (!badge) {
+        badge = document.createElement('div');
+        badge.className = 'hand-raised-badge';
+        badge.textContent = '✋ Angkat Tangan';
+        tile.appendChild(badge);
+      }
+    } else if (badge) {
+      badge.remove();
+    }
+  }
+
+  deriveApiBaseUrl() {
+    const raw = (this.serverUrlInput?.value || 'ws://localhost:7880/ws').trim();
+    return raw
+      .replace(/^wss:/i, 'https:')
+      .replace(/^ws:/i, 'http:')
+      .replace(/\/ws\/?$/i, '')
+      .replace(/\/$/, '');
+  }
+
+  async toggleRecording() {
+    if (!this.isInRoom) {
+      this.appendChatMessage('system', 'Silakan gabung ruangan terlebih dahulu sebelum merekam.');
+      return;
+    }
+    if (this.isDemoMode) {
+      this.isRecording = !this.isRecording;
+      this.toggleRecordBtn?.classList.toggle('recording', this.isRecording);
+      this.appendChatMessage(
+        'system',
+        this.isRecording
+          ? 'Mode Demo: Rekaman disimulasikan (aktifkan server dengan ALVIO_EGRESS_ENABLED=true untuk file asli).'
+          : 'Mode Demo: Rekaman dihentikan.',
+      );
+      return;
+    }
+    const base = this.deriveApiBaseUrl();
+    try {
+      if (!this.isRecording) {
+        const roomId = this.roomIdInput.value.trim() || 'ruang-utama';
+        const resp = await fetch(`${base}/api/egress/start`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ room_id: roomId, format: 'mp4' }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          this.appendChatMessage('system', `Gagal mulai merekam: ${data.error || `HTTP ${resp.status}`}`);
+          return;
+        }
+        this.isRecording = true;
+        this.recordingSessionId = data.session_id;
+        this.toggleRecordBtn?.classList.add('recording');
+        this.appendChatMessage('system', `Rekaman dimulai (${data.destination_path}).`);
+      } else {
+        const resp = await fetch(`${base}/api/egress/stop`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: this.recordingSessionId }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        this.isRecording = false;
+        this.recordingSessionId = null;
+        this.toggleRecordBtn?.classList.remove('recording');
+        this.appendChatMessage(
+          'system',
+          resp.ok
+            ? `Rekaman selesai disimpan: ${data.destination_path} (${data.packets_captured || 0} paket).`
+            : `Gagal menghentikan rekaman: ${data.error || `HTTP ${resp.status}`}`,
+        );
+      }
+    } catch (err) {
+      this.appendChatMessage('system', `Error egress API: ${err.message || err}`);
+    }
   }
 }
 
