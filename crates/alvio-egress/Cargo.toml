@@ -1,6 +1,6 @@
 [package]
 name = "alvio-egress"
-description = "Virtual media tap and process-isolated FFmpeg recording supervisor for AlvioRelay WebRTC SFU"
+description = "Hybrid Pure-Rust Native WebM and process-isolated FFmpeg Grid/MP4/HLS recording egress for AlvioRelay WebRTC SFU"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
