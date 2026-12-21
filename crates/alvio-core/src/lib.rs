@@ -44,6 +44,6 @@ pub use config::{
 };
 pub use error::{AlvioError, AlvioResult, ErrorDetail, ErrorResponse};
 pub use types::{
-    ConnectionState, IceServerConfig, NodeId, PeerId, RoomId, SessionId, StreamKind, StreamLayer,
-    TrackId, MAX_IDENTIFIER_LEN,
+    AudioCodec, ConnectionState, IceServerConfig, NodeId, PeerId, RoomId, SessionId,
+    SimulcastProfile, StreamKind, StreamLayer, TrackId, VideoCodec, MAX_IDENTIFIER_LEN,
 };

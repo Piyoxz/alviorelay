@@ -108,8 +108,20 @@ impl AlvioError {
 
     /// Returns `true` when this error maps to an HTTP 4xx client error status.
     pub const fn is_client_error(&self) -> bool {
-        let status = self.http_status_code();
-        status >= 400 && status < 500
+        matches!(self.http_status_code(), 400..=499)
+    }
+
+    /// Returns `true` when this error maps to an HTTP 5xx server error status.
+    pub const fn is_server_error(&self) -> bool {
+        matches!(self.http_status_code(), 500..=599)
+    }
+
+    /// Returns `true` when this error represents a missing room, peer, or track resource.
+    pub const fn is_not_found(&self) -> bool {
+        matches!(
+            self,
+            Self::RoomNotFound(_) | Self::PeerNotFound(_) | Self::TrackNotFound(_)
+        )
     }
 
     /// Converts this error into a structured [`ErrorResponse`].
@@ -161,12 +173,14 @@ mod tests {
 
     #[test]
     fn test_error_code_mapping_and_http_status() {
-        let cases = vec![
+        let cases = [
             (
                 AlvioError::Config("bad".into()),
                 "CONFIG_ERROR",
                 500,
                 false,
+                false,
+                true,
                 false,
             ),
             (
@@ -175,11 +189,15 @@ mod tests {
                 400,
                 false,
                 true,
+                false,
+                false,
             ),
             (
                 AlvioError::RoomNotFound(RoomId::from("dev-room")),
                 "ROOM_NOT_FOUND",
                 404,
+                false,
+                true,
                 false,
                 true,
             ),
@@ -189,11 +207,15 @@ mod tests {
                 409,
                 false,
                 true,
+                false,
+                false,
             ),
             (
                 AlvioError::PeerNotFound(PeerId::from("peer-1")),
                 "PEER_NOT_FOUND",
                 404,
+                false,
+                true,
                 false,
                 true,
             ),
@@ -203,6 +225,8 @@ mod tests {
                 404,
                 false,
                 true,
+                false,
+                true,
             ),
             (
                 AlvioError::Authentication("expired".into()),
@@ -210,6 +234,8 @@ mod tests {
                 401,
                 false,
                 true,
+                false,
+                false,
             ),
             (
                 AlvioError::Authorization("denied".into()),
@@ -217,6 +243,8 @@ mod tests {
                 403,
                 false,
                 true,
+                false,
+                false,
             ),
             (
                 AlvioError::Signaling("bad frame".into()),
@@ -224,11 +252,15 @@ mod tests {
                 400,
                 false,
                 true,
+                false,
+                false,
             ),
             (
                 AlvioError::Transport("timeout".into()),
                 "TRANSPORT_ERROR",
                 502,
+                true,
+                false,
                 true,
                 false,
             ),
@@ -238,11 +270,15 @@ mod tests {
                 500,
                 false,
                 false,
+                true,
+                false,
             ),
             (
                 AlvioError::Storage("io".into()),
                 "STORAGE_ERROR",
                 503,
+                true,
+                false,
                 true,
                 false,
             ),
@@ -252,14 +288,27 @@ mod tests {
                 500,
                 true,
                 false,
+                true,
+                false,
             ),
         ];
 
-        for (err, expected_code, expected_status, expected_retryable, expected_client) in cases {
+        for (
+            err,
+            expected_code,
+            expected_status,
+            expected_retryable,
+            expected_client,
+            expected_server,
+            expected_not_found,
+        ) in cases
+        {
             assert_eq!(err.code(), expected_code);
             assert_eq!(err.http_status_code(), expected_status);
             assert_eq!(err.is_retryable(), expected_retryable);
             assert_eq!(err.is_client_error(), expected_client);
+            assert_eq!(err.is_server_error(), expected_server);
+            assert_eq!(err.is_not_found(), expected_not_found);
         }
     }
 

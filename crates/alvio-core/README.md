@@ -15,11 +15,11 @@
 
 - **`#![forbid(unsafe_code)]`**: Pure safe Rust with strict public API documentation (`#![warn(missing_docs)]`).
 - **Lightweight & Modular**: Only `serde` and `thiserror` are required; TOML config loading (`config`) and UUID generation (`uuid`) are optional Cargo features.
-- **Typed Domain Identifiers**: `RoomId`, `PeerId`, `TrackId`, `SessionId`, and `NodeId` with `try_new()` validation, transparent serde, and `Borrow<str>` for zero-allocation `HashMap` lookups by `&str`.
-- **Simulcast & Media Primitives**: `StreamKind`, `StreamLayer` (with WebRTC RID `"q"`/`"h"`/`"f"` mapping and `step_up`/`step_down`), `ConnectionState`, and validated `IceServerConfig`.
-- **Secret-Redacting `Debug`**: `IceServerConfig::credential`, `AuthConfig::secret_key`, `IngressConfig::bearer_token`, and `WebhooksConfig::secret` print as `"[REDACTED]"`.
-- **Hardened Config & Env Overrides**: Parse `alvio-relay.toml`, apply `ALVIO_*` environment overrides (ignoring blank values, rejecting malformed numbers/booleans), and validate every section upfront.
-- **HTTP-Ready Error Taxonomy**: `#[non_exhaustive]` `AlvioError` with stable error codes, `http_status_code()`, `is_retryable()`, `is_client_error()`, and `ErrorResponse` JSON envelopes.
+- **Typed Domain Identifiers**: `RoomId`, `PeerId`, `TrackId`, `SessionId`, and `NodeId` with `try_new()`, `try_new_url_safe()`, `is_url_safe()`, `validate()`, transparent serde, and `Borrow<str>` for zero-allocation `HashMap` lookups by `&str`.
+- **Codecs, Simulcast & Media Primitives**: `AudioCodec`, `VideoCodec`, `SimulcastProfile`, `StreamKind`, `StreamLayer` (with WebRTC RID `"q"`/`"h"`/`"f"` mapping, `step_up`/`step_down`, and `for_bitrate`), `ConnectionState`, and strictly validated `IceServerConfig`.
+- **Secret-Redacting `Debug` & `.redacted()`**: `IceServerConfig::credential`, `AuthConfig::secret_key`, `IngressConfig::bearer_token`, and `WebhooksConfig::secret` print as `"[REDACTED]"` and can be safely exported via `.redacted()`.
+- **Hardened Config & Env Overrides**: Parse `alvio-relay.toml`, apply `ALVIO_*` environment overrides (ignoring blank values, trimming non-secret strings, rejecting malformed numbers/booleans), and report every issue via `validate_all()`.
+- **HTTP-Ready Error Taxonomy**: `#[non_exhaustive]` `AlvioError` with stable error codes, `http_status_code()`, `is_retryable()`, `is_client_error()`, `is_server_error()`, `is_not_found()`, and `ErrorResponse` JSON envelopes.
 
 ---
 
@@ -64,8 +64,8 @@ use alvio_core::{
 use std::collections::HashMap;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // 1. Validated domain IDs with zero-allocation HashMap lookup
-    let room = RoomId::try_new("engineering-sync")?;
+    // 1. Validated, URL-safe domain IDs with zero-allocation HashMap lookup
+    let room = RoomId::try_new_url_safe("engineering-sync")?;
     let peer = PeerId::try_new("alice")?;
     let track = TrackId::try_new("camera-main")?;
 
@@ -73,17 +73,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     rooms.insert(room.clone(), vec![(peer, track)]);
     assert!(rooms.get("engineering-sync").is_some());
 
-    // 2. Stream enums & simulcast RID helpers
+    // 2. Stream enums, codecs & simulcast RID helpers
     let kind: StreamKind = "screen_audio".parse()?;
     assert_eq!(kind.as_str(), "screen_audio");
     assert_eq!(StreamLayer::from_rid("h"), Some(StreamLayer::Medium));
+    assert_eq!(StreamLayer::for_bitrate(600_000, 300_000, 1_000_000), StreamLayer::Medium);
     assert_eq!(StreamLayer::High.step_down(), Some(StreamLayer::Medium));
 
     // 3. Validated ICE server config (credential redacted in Debug output)
-    let turn = IceServerConfig::turn("turns:turn.example.com:5349", "alice", "secret");
+    let turn = IceServerConfig::turn("turns:turn.example.com:5349?transport=tcp", "alice", "secret");
     turn.validate()?;
 
-    // 4. Load & validate TOML config (use `load_from_file_or_default` to also apply ALVIO_* env vars)
+    // 4. Load & validate TOML config (use `validate_all()` to collect all issues at once)
     let config = AlvioConfig::load_from_str(
         r#"
 [server]
@@ -94,6 +95,8 @@ http_port = 7880
 udp_port = 7882
 "#,
     )?;
+    assert!(config.validate_all().is_empty());
+    let _safe_export = config.redacted().to_toml_string()?;
     println!("HTTP listening on {}", config.http_socket_addr()?);
 
     // 5. HTTP-ready structured errors

@@ -20,11 +20,12 @@
 //! ```
 
 use crate::error::{AlvioError, AlvioResult};
-use crate::types::IceServerConfig;
+use crate::types::{validate_host_port, IceServerConfig};
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fmt;
 use std::fs;
+use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 
@@ -115,6 +116,7 @@ pub struct RtcConfig {
     #[serde(default)]
     pub use_external_ip: bool,
     /// Optional public IP address advertised to remote peers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_ip: Option<String>,
     /// ICE/STUN/TURN servers provided to connecting peers.
     #[serde(default = "default_ice_servers")]
@@ -141,6 +143,23 @@ fn default_tcp_port() -> u16 {
 }
 fn default_ice_servers() -> Vec<IceServerConfig> {
     vec![IceServerConfig::google_stun()]
+}
+
+impl RtcConfig {
+    /// Returns a clone with credentials redacted across all configured ICE servers.
+    pub fn redacted(&self) -> Self {
+        Self {
+            udp_port: self.udp_port,
+            tcp_port: self.tcp_port,
+            use_external_ip: self.use_external_ip,
+            external_ip: self.external_ip.clone(),
+            ice_servers: self
+                .ice_servers
+                .iter()
+                .map(IceServerConfig::redacted)
+                .collect(),
+        }
+    }
 }
 
 /// Room lifecycle and capacity defaults.
@@ -186,7 +205,18 @@ pub struct AuthConfig {
     #[serde(default = "default_auth_provider")]
     pub provider: String,
     /// Shared secret or signing key (redacted in `Debug` output).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_key: Option<String>,
+}
+
+impl AuthConfig {
+    /// Returns a clone with `secret_key` replaced by `"[REDACTED]"` if set.
+    pub fn redacted(&self) -> Self {
+        Self {
+            provider: self.provider.clone(),
+            secret_key: self.secret_key.as_ref().map(|_| "[REDACTED]".to_string()),
+        }
+    }
 }
 
 impl fmt::Debug for AuthConfig {
@@ -288,6 +318,17 @@ fn default_whip_port() -> u16 {
     7885
 }
 
+impl IngressConfig {
+    /// Returns a clone with `bearer_token` replaced by `"[REDACTED]"` if set.
+    pub fn redacted(&self) -> Self {
+        Self {
+            enabled: self.enabled,
+            whip_port: self.whip_port,
+            bearer_token: self.bearer_token.as_ref().map(|_| "[REDACTED]".to_string()),
+        }
+    }
+}
+
 /// Asynchronous webhook dispatcher configuration.
 ///
 /// The [`fmt::Debug`] implementation redacts `secret` to avoid leaking secrets in logs.
@@ -321,33 +362,74 @@ impl WebhooksConfig {
             && self
                 .endpoint_url
                 .as_deref()
-                .map_or(false, |url| !url.trim().is_empty())
+                .is_some_and(|url| !url.trim().is_empty())
+    }
+
+    /// Returns a clone with `secret` replaced by `"[REDACTED]"` if set.
+    pub fn redacted(&self) -> Self {
+        Self {
+            enabled: self.enabled,
+            endpoint_url: self.endpoint_url.clone(),
+            secret: self.secret.as_ref().map(|_| "[REDACTED]".to_string()),
+        }
     }
 }
 
 impl AlvioConfig {
+    /// Returns a clone with all secret keys, tokens, and ICE credentials replaced by
+    /// `"[REDACTED]"`, suitable for admin inspection endpoints or log serialization.
+    pub fn redacted(&self) -> Self {
+        Self {
+            server: self.server.clone(),
+            rtc: self.rtc.redacted(),
+            room: self.room.clone(),
+            auth: self.auth.redacted(),
+            egress: self.egress.clone(),
+            ingress: self.ingress.redacted(),
+            webhooks: self.webhooks.redacted(),
+        }
+    }
+
     /// Loads configuration from an existing TOML file, applies `ALVIO_` environment overrides,
     /// and validates the result. Returns an error if the file does not exist.
     pub fn load_from_file<P: AsRef<Path>>(path: P) -> AlvioResult<Self> {
-        let content = fs::read_to_string(path)
-            .map_err(|e| AlvioError::Config(format!("Failed to read config file: {e}")))?;
-        let mut config: Self = toml::from_str(&content)
-            .map_err(|e| AlvioError::Config(format!("Failed to parse TOML config: {e}")))?;
+        let path_ref = path.as_ref();
+        let content = fs::read_to_string(path_ref).map_err(|e| {
+            AlvioError::Config(format!(
+                "Failed to read config file '{}': {e}",
+                path_ref.display()
+            ))
+        })?;
+        let mut config: Self = toml::from_str(&content).map_err(|e| {
+            AlvioError::Config(format!(
+                "Failed to parse TOML config '{}': {e}",
+                path_ref.display()
+            ))
+        })?;
         config.apply_env_overrides()?;
         config.validate()?;
         Ok(config)
     }
 
-    /// Loads configuration from a file path if it exists, or falls back to defaults.
+    /// Loads configuration from a file path if it exists, or falls back to defaults when the file
+    /// is not found. Other I/O errors (such as permission denied) are returned to the caller.
     /// Environment variables prefixed with `ALVIO_` override loaded values.
     pub fn load_from_file_or_default<P: AsRef<Path>>(path: P) -> AlvioResult<Self> {
-        let mut config = if path.as_ref().exists() {
-            let content = fs::read_to_string(path)
-                .map_err(|e| AlvioError::Config(format!("Failed to read config file: {e}")))?;
-            toml::from_str(&content)
-                .map_err(|e| AlvioError::Config(format!("Failed to parse TOML config: {e}")))?
-        } else {
-            Self::default()
+        let path_ref = path.as_ref();
+        let mut config = match fs::read_to_string(path_ref) {
+            Ok(content) => toml::from_str(&content).map_err(|e| {
+                AlvioError::Config(format!(
+                    "Failed to parse TOML config '{}': {e}",
+                    path_ref.display()
+                ))
+            })?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Self::default(),
+            Err(e) => {
+                return Err(AlvioError::Config(format!(
+                    "Failed to read config file '{}': {e}",
+                    path_ref.display()
+                )));
+            }
         };
 
         config.apply_env_overrides()?;
@@ -364,6 +446,15 @@ impl AlvioConfig {
         Ok(config)
     }
 
+    /// Parses a TOML string, applies `ALVIO_` environment overrides, and validates the result.
+    pub fn load_from_str_with_env(content: &str) -> AlvioResult<Self> {
+        let mut config: Self = toml::from_str(content)
+            .map_err(|e| AlvioError::Config(format!("Failed to parse TOML config: {e}")))?;
+        config.apply_env_overrides()?;
+        config.validate()?;
+        Ok(config)
+    }
+
     /// Builds a configuration from defaults, applies `ALVIO_` environment overrides, and validates.
     pub fn from_env() -> AlvioResult<Self> {
         let mut config = Self::default();
@@ -372,32 +463,52 @@ impl AlvioConfig {
         Ok(config)
     }
 
+    /// Renders the default configuration as a pretty-printed TOML template.
+    pub fn sample_toml() -> String {
+        Self::default()
+            .to_toml_string()
+            .expect("default AlvioConfig must always serialize to valid TOML")
+    }
+
     /// Serializes this configuration into a pretty-printed TOML string.
     pub fn to_toml_string(&self) -> AlvioResult<String> {
         toml::to_string_pretty(self)
             .map_err(|e| AlvioError::Config(format!("Failed to serialize TOML config: {e}")))
     }
 
-    /// Parses `server.bind_address` and `server.http_port` into a [`SocketAddr`].
-    pub fn http_socket_addr(&self) -> AlvioResult<SocketAddr> {
+    fn socket_addr(&self, port: u16) -> AlvioResult<SocketAddr> {
         let ip: IpAddr = self.server.bind_address.parse().map_err(|e| {
             AlvioError::Config(format!(
                 "Invalid server.bind_address '{}': {e}",
                 self.server.bind_address
             ))
         })?;
-        Ok(SocketAddr::new(ip, self.server.http_port))
+        Ok(SocketAddr::new(ip, port))
+    }
+
+    /// Parses `server.bind_address` and `server.http_port` into a [`SocketAddr`].
+    pub fn http_socket_addr(&self) -> AlvioResult<SocketAddr> {
+        self.socket_addr(self.server.http_port)
+    }
+
+    /// Parses `server.bind_address` and `server.ws_port` into a [`SocketAddr`].
+    pub fn ws_socket_addr(&self) -> AlvioResult<SocketAddr> {
+        self.socket_addr(self.server.ws_port)
     }
 
     /// Parses `server.bind_address` and `rtc.udp_port` into a [`SocketAddr`].
     pub fn rtc_udp_socket_addr(&self) -> AlvioResult<SocketAddr> {
-        let ip: IpAddr = self.server.bind_address.parse().map_err(|e| {
-            AlvioError::Config(format!(
-                "Invalid server.bind_address '{}': {e}",
-                self.server.bind_address
-            ))
-        })?;
-        Ok(SocketAddr::new(ip, self.rtc.udp_port))
+        self.socket_addr(self.rtc.udp_port)
+    }
+
+    /// Parses `server.bind_address` and `rtc.tcp_port` into a [`SocketAddr`].
+    pub fn rtc_tcp_socket_addr(&self) -> AlvioResult<SocketAddr> {
+        self.socket_addr(self.rtc.tcp_port)
+    }
+
+    /// Parses `server.bind_address` and `ingress.whip_port` into a [`SocketAddr`].
+    pub fn ingress_whip_socket_addr(&self) -> AlvioResult<SocketAddr> {
+        self.socket_addr(self.ingress.whip_port)
     }
 
     /// Applies overrides from the current process environment (`ALVIO_*` variables).
@@ -408,15 +519,16 @@ impl AlvioConfig {
     /// Applies overrides using a custom lookup closure (useful for tests and embedded loaders).
     ///
     /// Empty or whitespace-only values are ignored so blank template entries do not erase
-    /// defaults or populate optional secrets with empty strings.
+    /// defaults or populate optional secrets with empty strings. Non-secret string fields are
+    /// trimmed to tolerate trailing spaces or CRLF endings.
     pub fn apply_env_overrides_with<F>(&mut self, mut get_var: F) -> AlvioResult<()>
     where
         F: FnMut(&str) -> Option<String>,
     {
-        if let Some(val) = non_empty(get_var("ALVIO_NODE_ID")) {
+        if let Some(val) = non_empty_trimmed(get_var("ALVIO_NODE_ID")) {
             self.server.node_id = val;
         }
-        if let Some(val) = non_empty(get_var("ALVIO_BIND_ADDRESS")) {
+        if let Some(val) = non_empty_trimmed(get_var("ALVIO_BIND_ADDRESS")) {
             self.server.bind_address = val;
         }
         if let Some(val) = non_empty(get_var("ALVIO_HTTP_PORT")) {
@@ -427,7 +539,7 @@ impl AlvioConfig {
         if let Some(val) = non_empty(get_var("ALVIO_WS_PORT")) {
             self.server.ws_port = parse_env::<u16>("ALVIO_WS_PORT", &val)?;
         }
-        if let Some(val) = non_empty(get_var("ALVIO_LOG_LEVEL")) {
+        if let Some(val) = non_empty_trimmed(get_var("ALVIO_LOG_LEVEL")) {
             self.server.log_level = val;
         }
         if let Some(val) = non_empty(get_var("ALVIO_RTC_UDP_PORT")) {
@@ -436,12 +548,14 @@ impl AlvioConfig {
         if let Some(val) = non_empty(get_var("ALVIO_RTC_TCP_PORT")) {
             self.rtc.tcp_port = parse_env::<u16>("ALVIO_RTC_TCP_PORT", &val)?;
         }
-        if let Some(val) = non_empty(get_var("ALVIO_RTC_USE_EXTERNAL_IP")) {
-            self.rtc.use_external_ip = parse_env_bool("ALVIO_RTC_USE_EXTERNAL_IP", &val)?;
-        }
-        if let Some(val) = non_empty(get_var("ALVIO_RTC_EXTERNAL_IP")) {
+        // Apply external_ip before use_external_ip so setting external_ip alone enables it,
+        // while an explicit ALVIO_RTC_USE_EXTERNAL_IP=false still takes precedence.
+        if let Some(val) = non_empty_trimmed(get_var("ALVIO_RTC_EXTERNAL_IP")) {
             self.rtc.external_ip = Some(val);
             self.rtc.use_external_ip = true;
+        }
+        if let Some(val) = non_empty(get_var("ALVIO_RTC_USE_EXTERNAL_IP")) {
+            self.rtc.use_external_ip = parse_env_bool("ALVIO_RTC_USE_EXTERNAL_IP", &val)?;
         }
         if let Some(val) = non_empty(get_var("ALVIO_ROOM_EMPTY_TIMEOUT_SECS")) {
             self.room.empty_timeout_secs = parse_env::<u64>("ALVIO_ROOM_EMPTY_TIMEOUT_SECS", &val)?;
@@ -453,7 +567,7 @@ impl AlvioConfig {
             self.room.enable_data_channels =
                 parse_env_bool("ALVIO_ROOM_ENABLE_DATA_CHANNELS", &val)?;
         }
-        if let Some(val) = non_empty(get_var("ALVIO_AUTH_PROVIDER")) {
+        if let Some(val) = non_empty_trimmed(get_var("ALVIO_AUTH_PROVIDER")) {
             self.auth.provider = val;
         }
         if let Some(val) = non_empty(get_var("ALVIO_AUTH_SECRET_KEY")) {
@@ -462,10 +576,10 @@ impl AlvioConfig {
         if let Some(val) = non_empty(get_var("ALVIO_EGRESS_ENABLED")) {
             self.egress.enabled = parse_env_bool("ALVIO_EGRESS_ENABLED", &val)?;
         }
-        if let Some(val) = non_empty(get_var("ALVIO_STORAGE_BACKEND")) {
+        if let Some(val) = non_empty_trimmed(get_var("ALVIO_STORAGE_BACKEND")) {
             self.egress.storage_backend = val;
         }
-        if let Some(val) = non_empty(get_var("ALVIO_STORAGE_PATH")) {
+        if let Some(val) = non_empty_trimmed(get_var("ALVIO_STORAGE_PATH")) {
             self.egress.local_storage_dir = val;
         }
         if let Some(val) = non_empty(get_var("ALVIO_INGRESS_ENABLED")) {
@@ -480,7 +594,7 @@ impl AlvioConfig {
         if let Some(val) = non_empty(get_var("ALVIO_WEBHOOKS_ENABLED")) {
             self.webhooks.enabled = parse_env_bool("ALVIO_WEBHOOKS_ENABLED", &val)?;
         }
-        if let Some(val) = non_empty(get_var("ALVIO_WEBHOOK_URL")) {
+        if let Some(val) = non_empty_trimmed(get_var("ALVIO_WEBHOOK_URL")) {
             self.webhooks.endpoint_url = Some(val);
         }
         if let Some(val) = non_empty(get_var("ALVIO_WEBHOOK_SECRET")) {
@@ -489,48 +603,65 @@ impl AlvioConfig {
         Ok(())
     }
 
-    /// Validates all configuration sections and returns the first error encountered.
-    pub fn validate(&self) -> AlvioResult<()> {
+    /// Validates all configuration sections and returns every error encountered.
+    pub fn validate_all(&self) -> Vec<AlvioError> {
+        let mut errors = Vec::new();
+
         if self.server.node_id.trim().is_empty() {
-            return Err(AlvioError::Config(
+            errors.push(AlvioError::Config(
                 "server.node_id cannot be empty".to_string(),
             ));
         }
-        self.server.bind_address.parse::<IpAddr>().map_err(|e| {
-            AlvioError::Config(format!(
+        if let Err(e) = self.server.bind_address.parse::<IpAddr>() {
+            errors.push(AlvioError::Config(format!(
                 "Invalid server.bind_address '{}': {e}",
                 self.server.bind_address
-            ))
-        })?;
+            )));
+        }
         if self.server.http_port == 0 {
-            return Err(AlvioError::Config("HTTP port cannot be 0".to_string()));
+            errors.push(AlvioError::Config("HTTP port cannot be 0".to_string()));
         }
         if self.server.ws_port == 0 {
-            return Err(AlvioError::Config("WS port cannot be 0".to_string()));
+            errors.push(AlvioError::Config("WS port cannot be 0".to_string()));
         }
         if self.server.log_level.trim().is_empty() {
-            return Err(AlvioError::Config(
+            errors.push(AlvioError::Config(
                 "server.log_level cannot be empty".to_string(),
             ));
         }
 
         if self.rtc.udp_port == 0 {
-            return Err(AlvioError::Config("RTC UDP port cannot be 0".to_string()));
+            errors.push(AlvioError::Config("RTC UDP port cannot be 0".to_string()));
         }
         if self.rtc.tcp_port == 0 {
-            return Err(AlvioError::Config("RTC TCP port cannot be 0".to_string()));
+            errors.push(AlvioError::Config("RTC TCP port cannot be 0".to_string()));
         }
         if let Some(ref external_ip) = self.rtc.external_ip {
-            external_ip.parse::<IpAddr>().map_err(|e| {
-                AlvioError::Config(format!("Invalid rtc.external_ip '{external_ip}': {e}"))
-            })?;
+            if let Err(e) = external_ip.parse::<IpAddr>() {
+                errors.push(AlvioError::Config(format!(
+                    "Invalid rtc.external_ip '{external_ip}': {e}"
+                )));
+            }
+        }
+        if self.rtc.use_external_ip
+            && !self
+                .rtc
+                .external_ip
+                .as_deref()
+                .is_some_and(|ip| !ip.trim().is_empty())
+        {
+            errors.push(AlvioError::Config(
+                "rtc.use_external_ip is true but rtc.external_ip is not configured".to_string(),
+            ));
         }
         for ice_server in &self.rtc.ice_servers {
-            ice_server.validate()?;
+            if let Err(err) = ice_server.validate() {
+                errors.push(err);
+            }
         }
 
         if self.room.max_peers_per_room == 0 {
-            return Err(AlvioError::Config(
+            errors.push(AlvioError::Config(
                 "room.max_peers_per_room must be greater than 0".to_string(),
             ));
         }
@@ -542,16 +673,16 @@ impl AlvioConfig {
                     .auth
                     .secret_key
                     .as_deref()
-                    .map_or(false, |key| !key.trim().is_empty());
+                    .is_some_and(|key| !key.trim().is_empty());
                 if !has_secret {
-                    return Err(AlvioError::Config(format!(
+                    errors.push(AlvioError::Config(format!(
                         "{} auth provider selected but secret_key is not configured",
                         self.auth.provider
                     )));
                 }
             }
             other => {
-                return Err(AlvioError::Config(format!(
+                errors.push(AlvioError::Config(format!(
                     "Unsupported auth.provider '{other}': expected 'no_auth', 'jwt', or 'api_key'"
                 )));
             }
@@ -560,7 +691,7 @@ impl AlvioConfig {
         match self.egress.storage_backend.as_str() {
             "local" => {
                 if self.egress.enabled && self.egress.local_storage_dir.trim().is_empty() {
-                    return Err(AlvioError::Config(
+                    errors.push(AlvioError::Config(
                         "egress.local_storage_dir cannot be empty when local egress is enabled"
                             .to_string(),
                     ));
@@ -568,43 +699,95 @@ impl AlvioConfig {
             }
             "s3" => {}
             other => {
-                return Err(AlvioError::Config(format!(
+                errors.push(AlvioError::Config(format!(
                     "Unsupported egress.storage_backend '{other}': expected 'local' or 's3'"
                 )));
             }
         }
 
         if self.ingress.whip_port == 0 {
-            return Err(AlvioError::Config(
+            errors.push(AlvioError::Config(
                 "ingress.whip_port cannot be 0".to_string(),
             ));
         }
 
         if self.webhooks.enabled {
             let url = self.webhooks.endpoint_url.as_deref().unwrap_or_default();
-            let trimmed = url.trim();
-            let rest = trimmed
-                .strip_prefix("https://")
-                .or_else(|| trimmed.strip_prefix("http://"));
-            match rest {
-                Some(host) if !host.trim().is_empty() => {}
-                _ => {
-                    return Err(AlvioError::Config(
-                        "webhooks.endpoint_url must be a valid http:// or https:// URL when webhooks are enabled"
-                            .to_string(),
-                    ));
-                }
+            if let Err(err) = validate_http_url(url) {
+                errors.push(err);
             }
         }
 
-        Ok(())
+        errors
     }
+
+    /// Validates all configuration sections and returns the first error encountered.
+    pub fn validate(&self) -> AlvioResult<()> {
+        if let Some(first) = self.validate_all().into_iter().next() {
+            Err(first)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn validate_http_url(url: &str) -> AlvioResult<()> {
+    if url.chars().any(char::is_control) {
+        return Err(AlvioError::Config(
+            "webhooks.endpoint_url cannot contain control characters".to_string(),
+        ));
+    }
+
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return Err(AlvioError::Config(
+            "webhooks.endpoint_url must be a valid http:// or https:// URL without whitespace"
+                .to_string(),
+        ));
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let scheme_len = if lower.starts_with("https://") {
+        "https://".len()
+    } else if lower.starts_with("http://") {
+        "http://".len()
+    } else {
+        return Err(AlvioError::Config(
+            "webhooks.endpoint_url must start with http:// or https:// when webhooks are enabled"
+                .to_string(),
+        ));
+    };
+
+    let after_scheme = &trimmed[scheme_len..];
+    let authority_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    let hostport = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+
+    validate_host_port(hostport).map_err(|reason| {
+        AlvioError::Config(format!("Invalid webhooks.endpoint_url '{url}': {reason}"))
+    })
 }
 
 fn non_empty(value: Option<String>) -> Option<String> {
     match value {
         Some(s) if !s.trim().is_empty() => Some(s),
         _ => None,
+    }
+}
+
+fn non_empty_trimmed(value: Option<String>) -> Option<String> {
+    match value {
+        Some(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => None,
     }
 }
 
@@ -701,26 +884,41 @@ secret = "hook-secret"
     }
 
     #[test]
-    fn test_socket_addr_helpers_and_missing_file() {
+    fn test_socket_addr_helpers_sample_and_missing_file() {
         let config = AlvioConfig::default();
         assert_eq!(
             config.http_socket_addr().unwrap().to_string(),
             "0.0.0.0:7880"
         );
+        assert_eq!(config.ws_socket_addr().unwrap().to_string(), "0.0.0.0:7880");
         assert_eq!(
             config.rtc_udp_socket_addr().unwrap().to_string(),
             "0.0.0.0:7882"
         );
+        assert_eq!(
+            config.rtc_tcp_socket_addr().unwrap().to_string(),
+            "0.0.0.0:7881"
+        );
+        assert_eq!(
+            config.ingress_whip_socket_addr().unwrap().to_string(),
+            "0.0.0.0:7885"
+        );
+
+        let sample = AlvioConfig::sample_toml();
+        let reparsed = AlvioConfig::load_from_str(&sample).unwrap();
+        assert_eq!(reparsed, config);
 
         let missing = Path::new("does-not-exist-alvio-config.toml");
-        assert!(AlvioConfig::load_from_file(missing).is_err());
+        let err = AlvioConfig::load_from_file(missing).unwrap_err();
+        assert!(err.to_string().contains("does-not-exist-alvio-config.toml"));
+        assert!(AlvioConfig::load_from_file_or_default(missing).is_ok());
     }
 
     #[test]
     fn test_apply_env_overrides_with_all_vars() {
         let mut vars = HashMap::new();
         vars.insert("ALVIO_NODE_ID", "node-env");
-        vars.insert("ALVIO_BIND_ADDRESS", "127.0.0.1");
+        vars.insert("ALVIO_BIND_ADDRESS", " 127.0.0.1\r\n");
         vars.insert("ALVIO_HTTP_PORT", "8080");
         vars.insert("ALVIO_WS_PORT", "8081");
         vars.insert("ALVIO_LOG_LEVEL", "debug");
@@ -731,7 +929,7 @@ secret = "hook-secret"
         vars.insert("ALVIO_ROOM_EMPTY_TIMEOUT_SECS", "120");
         vars.insert("ALVIO_ROOM_MAX_PEERS", "250");
         vars.insert("ALVIO_ROOM_ENABLE_DATA_CHANNELS", "no");
-        vars.insert("ALVIO_AUTH_PROVIDER", "jwt");
+        vars.insert("ALVIO_AUTH_PROVIDER", " jwt ");
         vars.insert("ALVIO_AUTH_SECRET_KEY", "jwt-secret");
         vars.insert("ALVIO_EGRESS_ENABLED", "true");
         vars.insert("ALVIO_STORAGE_BACKEND", "s3");
@@ -756,7 +954,8 @@ secret = "hook-secret"
         assert_eq!(config.server.log_level, "debug");
         assert_eq!(config.rtc.udp_port, 9002);
         assert_eq!(config.rtc.tcp_port, 9001);
-        assert!(config.rtc.use_external_ip);
+        // Explicit ALVIO_RTC_USE_EXTERNAL_IP=false must win over ALVIO_RTC_EXTERNAL_IP.
+        assert!(!config.rtc.use_external_ip);
         assert_eq!(config.rtc.external_ip.as_deref(), Some("203.0.113.10"));
         assert_eq!(config.room.empty_timeout_secs, 120);
         assert_eq!(config.room.max_peers_per_room, 250);
@@ -775,6 +974,21 @@ secret = "hook-secret"
             Some("https://hooks.example.com/alvio")
         );
         assert_eq!(config.webhooks.secret.as_deref(), Some("wh-secret"));
+
+        // Setting ALVIO_RTC_EXTERNAL_IP alone auto-enables use_external_ip.
+        let mut auto_ext = AlvioConfig::default();
+        auto_ext
+            .apply_env_overrides_with(|key| {
+                if key == "ALVIO_RTC_EXTERNAL_IP" {
+                    Some(" 198.51.100.7\r\n".to_string())
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert!(auto_ext.rtc.use_external_ip);
+        assert_eq!(auto_ext.rtc.external_ip.as_deref(), Some("198.51.100.7"));
+        assert!(auto_ext.validate().is_ok());
     }
 
     #[test]
@@ -848,6 +1062,11 @@ secret = "hook-secret"
         assert!(c.validate().is_err());
 
         let mut c = AlvioConfig::default();
+        c.rtc.use_external_ip = true;
+        c.rtc.external_ip = None;
+        assert!(c.validate().is_err());
+
+        let mut c = AlvioConfig::default();
         c.rtc.ice_servers = vec![IceServerConfig::stun("ftp://bad")];
         assert!(c.validate().is_err());
 
@@ -885,15 +1104,47 @@ secret = "hook-secret"
         c.webhooks.endpoint_url = Some("ftp://hooks.example.com".into());
         assert!(c.validate().is_err());
 
-        let mut c = AlvioConfig::default();
-        c.webhooks.enabled = true;
-        c.webhooks.endpoint_url = Some("https://".into());
-        assert!(c.validate().is_err());
+        for bad_url in [
+            "https://",
+            "https:///path",
+            "https://:8080",
+            "https://host with space",
+            "https://host\r\n",
+            "https://example.com:0",
+        ] {
+            let mut c = AlvioConfig::default();
+            c.webhooks.enabled = true;
+            c.webhooks.endpoint_url = Some(bad_url.into());
+            assert!(c.validate().is_err(), "expected error for URL {bad_url:?}");
+        }
+
+        for good_url in ["HTTPS://example.com/hook", "http://[::1]:8080/hook"] {
+            let mut c = AlvioConfig::default();
+            c.webhooks.enabled = true;
+            c.webhooks.endpoint_url = Some(good_url.into());
+            assert!(c.validate().is_ok(), "expected valid URL {good_url:?}");
+        }
+
+        // validate_all() reports multiple errors across sections at once.
+        let mut multi = AlvioConfig::default();
+        multi.server.http_port = 0;
+        multi.rtc.use_external_ip = true;
+        multi.room.max_peers_per_room = 0;
+        multi.ingress.whip_port = 0;
+        assert_eq!(multi.validate_all().len(), 4);
     }
 
     #[test]
-    fn test_debug_redacts_secrets() {
+    fn test_debug_and_redacted_clone_scrub_secrets() {
         let config = AlvioConfig {
+            rtc: RtcConfig {
+                ice_servers: vec![IceServerConfig::turn(
+                    "turns:turn.example.com:5349",
+                    "alice",
+                    "turn-secret-value",
+                )],
+                ..RtcConfig::default()
+            },
             auth: AuthConfig {
                 provider: "jwt".into(),
                 secret_key: Some("auth-secret-value".into()),
@@ -912,9 +1163,20 @@ secret = "hook-secret"
         };
 
         let dbg = format!("{config:?}");
+        assert!(!dbg.contains("turn-secret-value"));
         assert!(!dbg.contains("auth-secret-value"));
         assert!(!dbg.contains("whip-secret-value"));
         assert!(!dbg.contains("webhook-secret-value"));
         assert!(dbg.contains("[REDACTED]"));
+
+        let redacted = config.redacted();
+        let json = serde_json::to_string(&redacted).unwrap();
+        assert!(!json.contains("turn-secret-value"));
+        assert!(!json.contains("auth-secret-value"));
+        assert!(!json.contains("whip-secret-value"));
+        assert!(!json.contains("webhook-secret-value"));
+        assert!(json.contains("[REDACTED]"));
+        assert_eq!(redacted.server, config.server);
+        assert_eq!(redacted.webhooks.endpoint_url, config.webhooks.endpoint_url);
     }
 }

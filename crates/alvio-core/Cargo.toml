@@ -1,7 +1,7 @@
 [package]
 name = "alvio-core"
 description = "Core domain types, configuration loader, and typed errors for AlvioRelay WebRTC SFU"
-version = "0.2.0"
+version = "0.2.1"
 edition.workspace = true
 rust-version = "1.80"
 authors.workspace = true

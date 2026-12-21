@@ -2,6 +2,27 @@
 
 All notable changes to `alvio-core` are documented in this file.
 
+## [0.2.1] - 2026-12-21
+
+### Fixed
+- Fixed `ALVIO_RTC_USE_EXTERNAL_IP=false` being silently overridden when `ALVIO_RTC_EXTERNAL_IP` was also set (now `ALVIO_RTC_EXTERNAL_IP` applies before `ALVIO_RTC_USE_EXTERNAL_IP`).
+- Trimmed non-secret string environment variables (`node_id`, `bind_address`, `log_level`, `external_ip`, `auth.provider`, `storage_backend`, `local_storage_dir`, `endpoint_url`) to handle Windows/Docker trailing spaces and CRLF cleanly.
+- Caught misconfiguration where `rtc.use_external_ip = true` without a valid `rtc.external_ip`.
+- Hardened `IceServerConfig::validate()` to reject control characters, embedded whitespace, invalid host/port literals (including port `0` and out-of-range ports), whitespace-only credentials, and half-configured username/credential pairs; added IPv6 bracket and `?transport=...` query support.
+- Updated `IceServerConfig::is_turn()` to trim leading/trailing whitespace consistently with `validate()`.
+- Hardened `webhooks.endpoint_url` validation to reject control characters, embedded whitespace, empty authorities, and invalid host/port syntax (including port `0`), with case-insensitive `http://`/`https://` and bracketed IPv6 support.
+- Fixed TOCTOU in `AlvioConfig::load_from_file_or_default()` by falling back to defaults only on `io::ErrorKind::NotFound` and propagating other I/O errors with file path context.
+- Cleared Clippy lints (`manual_range_contains`, `unnecessary_map_or`, `useless_vec`) and updated yanked lockfile crates (`pin-project-lite` `0.2.19`, `serde*` `1.0.230`).
+
+### Added
+- Identifier boundary helpers on `RoomId`, `PeerId`, `TrackId`, `SessionId`, and `NodeId`: `validate()`, `is_url_safe()`, and `try_new_url_safe()`.
+- `IceServerConfig::with_url()` and `.redacted()`, plus `.redacted()` on `AlvioConfig`, `RtcConfig`, `AuthConfig`, `IngressConfig`, and `WebhooksConfig` for safe admin/log serialization.
+- `AudioCodec` (`Opus`, `Pcmu`, `Pcma`), `VideoCodec` (`Vp8`, `Vp9`, `H264`, `Av1`), and `SimulcastProfile` with MIME types, clock rates, channels, serde, `Display`, `FromStr`, and `standard_presets()`.
+- `StreamLayer::for_bitrate(bitrate_bps, low_max_bps, mid_max_bps)`.
+- `AlvioError::is_server_error()` and `AlvioError::is_not_found()`.
+- `AlvioConfig::validate_all()`, `load_from_str_with_env()`, `sample_toml()`, `ws_socket_addr()`, `rtc_tcp_socket_addr()`, and `ingress_whip_socket_addr()`.
+- Added `#[serde(default, skip_serializing_if = "Option::is_none")]` to `RtcConfig::external_ip` and `AuthConfig::secret_key` for consistent serialization.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added
