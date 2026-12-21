@@ -1,4 +1,6 @@
 use crate::error::{EgressError, EgressResult};
+use crate::layout::{build_grid_filter_complex, build_speaker_filter_complex};
+use crate::session::EgressLayout;
 use serde::{Deserialize, Serialize};
 use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
@@ -117,7 +119,7 @@ impl FfmpegCommandBuilder {
             OutputFormat::WebM => {
                 args.extend([
                     "-c:a".to_string(),
-                    "libopus".to_string(),
+                    "copy".to_string(),
                     output_path.to_string(),
                 ]);
             }
@@ -125,6 +127,130 @@ impl FfmpegCommandBuilder {
                 args.extend([
                     "-c:a".to_string(),
                     "aac".to_string(),
+                    "-f".to_string(),
+                    "hls".to_string(),
+                    "-hls_time".to_string(),
+                    "4".to_string(),
+                    "-hls_list_size".to_string(),
+                    "0".to_string(),
+                    output_path.to_string(),
+                ]);
+            }
+        }
+
+        args
+    }
+
+    /// Builds FFmpeg CLI args for multi-participant composited Grid or Speaker recordings.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_composite_args(
+        sdp_paths: &[String],
+        layout: EgressLayout,
+        format: OutputFormat,
+        output_path: &str,
+        has_audio: bool,
+        has_video: bool,
+        width: u32,
+        height: u32,
+    ) -> Vec<String> {
+        let mut args = vec![
+            "-y".to_string(),
+            "-loglevel".to_string(),
+            "warning".to_string(),
+        ];
+
+        for sdp_path in sdp_paths {
+            args.extend([
+                "-protocol_whitelist".to_string(),
+                "file,udp,rtp".to_string(),
+                "-fflags".to_string(),
+                "+genpts+discardcorrupt".to_string(),
+                "-analyzeduration".to_string(),
+                "1000000".to_string(),
+                "-probesize".to_string(),
+                "1000000".to_string(),
+                "-i".to_string(),
+                sdp_path.clone(),
+            ]);
+        }
+
+        let video_inputs = if has_video { sdp_paths.len() } else { 0 };
+        let audio_inputs = if has_audio { sdp_paths.len() } else { 0 };
+        let filter = match layout {
+            EgressLayout::Speaker => {
+                build_speaker_filter_complex(video_inputs, audio_inputs, width, height)
+            }
+            EgressLayout::Grid | EgressLayout::Single => {
+                build_grid_filter_complex(video_inputs, audio_inputs, width, height)
+            }
+        };
+
+        if !filter.is_empty() {
+            args.extend(["-filter_complex".to_string(), filter]);
+        }
+        if has_video {
+            args.extend(["-map".to_string(), "[vout]".to_string()]);
+        }
+        if has_audio {
+            args.extend(["-map".to_string(), "[aout]".to_string()]);
+        }
+
+        match format {
+            OutputFormat::Mp4 => {
+                if has_video {
+                    args.extend([
+                        "-c:v".to_string(),
+                        "libx264".to_string(),
+                        "-preset".to_string(),
+                        "ultrafast".to_string(),
+                        "-tune".to_string(),
+                        "zerolatency".to_string(),
+                        "-pix_fmt".to_string(),
+                        "yuv420p".to_string(),
+                    ]);
+                }
+                if has_audio {
+                    args.extend(["-c:a".to_string(), "aac".to_string()]);
+                }
+                args.extend([
+                    "-movflags".to_string(),
+                    "+faststart".to_string(),
+                    output_path.to_string(),
+                ]);
+            }
+            OutputFormat::WebM => {
+                if has_video {
+                    args.extend([
+                        "-c:v".to_string(),
+                        "libvpx".to_string(),
+                        "-deadline".to_string(),
+                        "realtime".to_string(),
+                        "-cpu-used".to_string(),
+                        "8".to_string(),
+                    ]);
+                }
+                if has_audio {
+                    args.extend(["-c:a".to_string(), "libopus".to_string()]);
+                }
+                args.push(output_path.to_string());
+            }
+            OutputFormat::Hls => {
+                if has_video {
+                    args.extend([
+                        "-c:v".to_string(),
+                        "libx264".to_string(),
+                        "-preset".to_string(),
+                        "ultrafast".to_string(),
+                        "-tune".to_string(),
+                        "zerolatency".to_string(),
+                        "-pix_fmt".to_string(),
+                        "yuv420p".to_string(),
+                    ]);
+                }
+                if has_audio {
+                    args.extend(["-c:a".to_string(), "aac".to_string()]);
+                }
+                args.extend([
                     "-f".to_string(),
                     "hls".to_string(),
                     "-hls_time".to_string(),
@@ -332,6 +458,46 @@ mod tests {
             false,
         );
         assert!(!audio_only.contains(&"-c:v".to_string()));
-        assert!(audio_only.contains(&"libopus".to_string()));
+        assert!(audio_only.contains(&"copy".to_string()));
+    }
+
+    #[test]
+    fn test_ffmpeg_command_builder_composite_grid_and_speaker() {
+        let sdps = vec![
+            "/tmp/s0.sdp".to_string(),
+            "/tmp/s1.sdp".to_string(),
+            "/tmp/s2.sdp".to_string(),
+            "/tmp/s3.sdp".to_string(),
+        ];
+        let grid = FfmpegCommandBuilder::build_composite_args(
+            &sdps,
+            EgressLayout::Grid,
+            OutputFormat::Mp4,
+            "/tmp/grid.mp4",
+            true,
+            true,
+            1280,
+            720,
+        );
+        assert!(grid.contains(&"-filter_complex".to_string()));
+        assert!(grid.iter().any(|a| a.contains("xstack=inputs=4")));
+        assert!(grid.contains(&"libx264".to_string()));
+        assert!(grid.contains(&"ultrafast".to_string()));
+        assert_eq!(grid.last().unwrap(), "/tmp/grid.mp4");
+
+        let speaker = FfmpegCommandBuilder::build_composite_args(
+            &sdps,
+            EgressLayout::Speaker,
+            OutputFormat::WebM,
+            "/tmp/speaker.webm",
+            true,
+            true,
+            1280,
+            720,
+        );
+        assert!(speaker.iter().any(|a| a.contains("hstack=inputs=2")));
+        assert!(speaker.contains(&"libvpx".to_string()));
+        assert!(speaker.contains(&"libopus".to_string()));
+        assert_eq!(speaker.last().unwrap(), "/tmp/speaker.webm");
     }
 }

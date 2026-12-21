@@ -9,6 +9,8 @@ const {
   formatSrtTimestamp,
   formatTranscriptSrt,
   formatTranscriptTxt,
+  AlvioE2eeManager,
+  AlvioWhiteboardController,
   AlvioRoom,
 } = require('../dist/index.js');
 
@@ -128,4 +130,84 @@ test('AlvioCaptionController tracks history cap and exports SRT/TXT cleanly', ()
   assert.match(txt, /Alice \(id-ID\): Ketiga/);
   assert.equal(cc.exportSrt(), srt);
   assert.equal(cc.exportTxt(), txt);
+});
+
+test('AlvioE2eeManager encrypts/decrypts chat and SFrame media frames with tamper detection', async () => {
+  const alice = new AlvioE2eeManager();
+  const bob = new AlvioE2eeManager();
+
+  const kidA = await alice.setRoomPassphrase('room-e2ee', 'RahasiaTim2026!');
+  const kidB = await bob.setRoomPassphrase('room-e2ee', 'RahasiaTim2026!');
+  assert.equal(kidA, kidB);
+
+  // Encrypted chat round-trip
+  const enc = await alice.encryptText('Rapat rahasia jam 10 pagi 🔒');
+  const dec = await bob.decryptText(enc);
+  assert.equal(dec, 'Rapat rahasia jam 10 pagi 🔒');
+
+  // Wrong passphrase fails decryption cleanly
+  const eve = new AlvioE2eeManager();
+  await eve.setRoomPassphrase('room-e2ee', 'SalahPassword!');
+  await assert.rejects(() => eve.decryptText(enc));
+
+  // SFrame media frame round-trip + tamper rejection
+  const frame = new Uint8Array([0x96, 0x01, 0x02, 0x03, 0x04, 0x55, 0xaa]);
+  const sframe = await alice.encryptMediaFrame(frame, 42);
+  assert.ok(sframe.byteLength === frame.byteLength + 5 + 16);
+  const plainFrame = await bob.decryptMediaFrame(sframe);
+  assert.deepEqual(Array.from(plainFrame), Array.from(frame));
+
+  const tampered = new Uint8Array(sframe);
+  tampered[tampered.length - 1] ^= 0xff;
+  await assert.rejects(() => bob.decryptMediaFrame(tampered));
+});
+
+test('AlvioWhiteboardController manages ops, undo, clear, snapshot, and history cap', () => {
+  const wb = new AlvioWhiteboardController({ maxHistory: 2 });
+  wb.applyOp({ id: '1', peer_id: 'a', kind: 'stroke', payload: { points: [[0, 0], [5, 5]] }, timestamp_ms: 1 });
+  wb.applyOp({ id: '2', peer_id: 'b', kind: 'rect', payload: { from: [1, 1], to: [10, 10] }, timestamp_ms: 2 });
+  wb.applyOp({ id: '3', peer_id: 'a', kind: 'line', payload: { from: [0, 0], to: [3, 4] }, timestamp_ms: 3 });
+
+  // Capped at maxHistory = 2
+  assert.deepEqual(wb.getOps().map((o) => o.id), ['2', '3']);
+
+  // Undo only removes last op belonging to peer 'a'
+  wb.undoLocal('a');
+  assert.deepEqual(wb.getOps().map((o) => o.id), ['2']);
+
+  // Clear wipes history
+  wb.clear('a');
+  assert.equal(wb.getOps().length, 0);
+
+  // Snapshot restores late-joiner state
+  wb.applySnapshot([
+    { id: 's1', peer_id: 'x', kind: 'stroke', payload: {}, timestamp_ms: 10 },
+    { id: 's2', peer_id: 'y', kind: 'cursor', payload: {}, timestamp_ms: 11 },
+  ]);
+  assert.deepEqual(wb.getOps().map((o) => o.id), ['s1']);
+});
+
+test('AlvioRoom exposes v0.3.0 moderation, breakout, E2EE, and whiteboard APIs', () => {
+  const room = new AlvioRoom();
+  for (const method of [
+    'kickPeer',
+    'mutePeer',
+    'setRoomLock',
+    'setLobbyEnabled',
+    'approveWaitingPeer',
+    'rejectWaitingPeer',
+    'updatePeerRole',
+    'createBreakoutRooms',
+    'assignBreakoutPeer',
+    'broadcastToBreakouts',
+    'closeBreakoutRooms',
+    'switchRoom',
+    'enableE2ee',
+    'sendEncryptedChat',
+    'announceE2eeKey',
+    'sendWhiteboardOp',
+    'requestWhiteboardSync',
+  ]) {
+    assert.equal(typeof room[method], 'function', `Missing AlvioRoom.${method}`);
+  }
 });

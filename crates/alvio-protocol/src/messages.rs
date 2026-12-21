@@ -31,6 +31,24 @@ impl SignalEnvelope {
     }
 }
 
+/// Role assigned to a participant for moderation, lobby, and breakout room control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerRole {
+    Host,
+    Moderator,
+    #[default]
+    Participant,
+    Viewer,
+}
+
+impl PeerRole {
+    /// Returns `true` for roles permitted to moderate rooms, lobbies, and breakouts.
+    pub const fn can_moderate(self) -> bool {
+        matches!(self, Self::Host | Self::Moderator)
+    }
+}
+
 /// Metadata information about a connected Peer in a Room.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerInfo {
@@ -38,6 +56,27 @@ pub struct PeerInfo {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<String>,
+    #[serde(default)]
+    pub role: PeerRole,
+}
+
+/// Metadata describing an active breakout room linked to a parent meeting room.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BreakoutRoomInfo {
+    pub room_id: RoomId,
+    pub name: String,
+    pub parent_room_id: RoomId,
+    pub peer_count: usize,
+}
+
+/// Collaborative whiteboard drawing or control operation synced across peers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WhiteboardOp {
+    pub id: String,
+    pub peer_id: PeerId,
+    pub kind: String,
+    pub payload: serde_json::Value,
+    pub timestamp_ms: u64,
 }
 
 /// Metadata information about an active media track.
@@ -121,6 +160,67 @@ pub enum SignalMessage {
         language: String,
         is_final: bool,
     },
+    /// Moderator action: remove a peer from the room.
+    KickPeer {
+        target_peer_id: PeerId,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    /// Moderator action: ask a peer to mute an audio or video track.
+    MutePeer {
+        target_peer_id: PeerId,
+        kind: StreamKind,
+    },
+    /// Moderator action: lock or unlock room entry for non-moderators.
+    SetRoomLock { locked: bool },
+    /// Moderator action: enable or disable waiting room lobby gating.
+    SetLobbyEnabled { enabled: bool },
+    /// Moderator action: admit a waiting peer from the lobby into the room.
+    ApproveWaitingPeer { target_peer_id: PeerId },
+    /// Moderator action: reject a waiting peer from the lobby.
+    RejectWaitingPeer {
+        target_peer_id: PeerId,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    /// Host action: update another peer's role.
+    UpdatePeerRole {
+        target_peer_id: PeerId,
+        role: PeerRole,
+    },
+    /// Moderator action: create breakout sub-rooms under the current room.
+    CreateBreakoutRooms { names: Vec<String> },
+    /// Moderator action: instruct a peer to move into a breakout room.
+    AssignBreakoutPeer {
+        target_peer_id: PeerId,
+        breakout_room_id: RoomId,
+    },
+    /// Moderator action: send an announcement to all active breakout rooms.
+    BroadcastToBreakouts { message: String },
+    /// Moderator action: close all breakout rooms and recall peers to the parent room.
+    CloseBreakoutRooms,
+    /// Zero-knowledge end-to-end encrypted message relay (server never inspects plaintext).
+    EncryptedMessage {
+        destination_peer_ids: Vec<PeerId>,
+        key_id: String,
+        iv_b64: String,
+        ciphertext_b64: String,
+        #[serde(default)]
+        sender_pub_key_b64: Option<String>,
+    },
+    /// Broadcast a peer's public E2EE key identifier and encoded key material.
+    E2eeKeyAnnounce {
+        key_id: String,
+        public_key_b64: String,
+    },
+    /// Push a collaborative whiteboard operation to peers and room history.
+    WhiteboardUpdate {
+        op_id: String,
+        kind: String,
+        payload: serde_json::Value,
+    },
+    /// Request the current collaborative whiteboard operation snapshot.
+    WhiteboardSyncRequest,
     /// Voluntarily leave the room.
     Leave,
     /// Heartbeat keepalive ping.
@@ -174,6 +274,60 @@ pub enum SignalMessage {
         is_final: bool,
         timestamp_ms: u64,
     },
+    /// Notification sent to a peer removed by a host/moderator.
+    PeerKicked { reason: String },
+    /// Polite mute request issued by a host/moderator.
+    MuteRequested {
+        by_peer_id: PeerId,
+        kind: StreamKind,
+    },
+    /// Room lock and lobby toggle state update.
+    RoomStateUpdated { locked: bool, lobby_enabled: bool },
+    /// Sent to a peer placed in the waiting room lobby.
+    WaitingInLobby { room_id: RoomId, message: String },
+    /// Sent to room moderators when a new peer enters the lobby.
+    LobbyPeerWaiting { peer: PeerInfo },
+    /// Sent to a waiting peer rejected by a moderator.
+    LobbyRejected { room_id: RoomId, reason: String },
+    /// Broadcast when a participant's role changes.
+    PeerRoleUpdated { peer_id: PeerId, role: PeerRole },
+    /// Broadcast when breakout rooms under a parent room change.
+    BreakoutRoomsUpdated {
+        parent_room_id: RoomId,
+        rooms: Vec<BreakoutRoomInfo>,
+    },
+    /// Server instruction directing a client to transition rooms (e.g. breakout move/recall).
+    MoveToRoom {
+        target_room_id: RoomId,
+        room_name: String,
+        reason: String,
+    },
+    /// Announcement broadcast from the parent room host into breakout rooms.
+    BreakoutAnnouncement {
+        from_peer_name: String,
+        message: String,
+    },
+    /// Zero-knowledge encrypted message delivered untouched from sender.
+    EncryptedMessageReceived {
+        source_peer_id: PeerId,
+        source_peer_name: String,
+        key_id: String,
+        iv_b64: String,
+        ciphertext_b64: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender_pub_key_b64: Option<String>,
+        timestamp_ms: u64,
+    },
+    /// Broadcast peer public E2EE key announcement.
+    E2eeKeyAnnounced {
+        peer_id: PeerId,
+        key_id: String,
+        public_key_b64: String,
+    },
+    /// Real-time collaborative whiteboard operation broadcast.
+    WhiteboardEvent { op: WhiteboardOp },
+    /// Snapshot of recent collaborative whiteboard operations for late joiners.
+    WhiteboardSnapshot { ops: Vec<WhiteboardOp> },
     /// Error notification sent to the client.
     Error { code: String, message: String },
     /// Heartbeat keepalive pong.
@@ -279,5 +433,66 @@ mod tests {
             SignalEnvelope::from_json(&recv_json).unwrap().body,
             recv_env.body
         );
+    }
+
+    #[test]
+    fn test_peer_info_backward_compat_role_default() {
+        let legacy_json = r#"{"id":"p1","name":"Legacy"}"#;
+        let parsed: PeerInfo = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.role, PeerRole::Participant);
+        assert!(!parsed.role.can_moderate());
+        assert!(PeerRole::Host.can_moderate());
+        assert!(PeerRole::Moderator.can_moderate());
+    }
+
+    #[test]
+    fn test_full_meeting_suite_envelopes_roundtrip() {
+        let messages = vec![
+            SignalMessage::CreateBreakoutRooms {
+                names: vec!["Kelompok A".to_string(), "Kelompok B".to_string()],
+            },
+            SignalMessage::BreakoutRoomsUpdated {
+                parent_room_id: RoomId::from("main"),
+                rooms: vec![BreakoutRoomInfo {
+                    room_id: RoomId::from("main__bo_1"),
+                    name: "Kelompok A".to_string(),
+                    parent_room_id: RoomId::from("main"),
+                    peer_count: 2,
+                }],
+            },
+            SignalMessage::EncryptedMessage {
+                destination_peer_ids: vec![],
+                key_id: "k1234567".to_string(),
+                iv_b64: "AQID".to_string(),
+                ciphertext_b64: "BAUG".to_string(),
+                sender_pub_key_b64: None,
+            },
+            SignalMessage::WhiteboardUpdate {
+                op_id: "op_1".to_string(),
+                kind: "stroke".to_string(),
+                payload: serde_json::json!({"color":"#00e5ff","points":[[0,0],[10,20]]}),
+            },
+            SignalMessage::WhiteboardSnapshot {
+                ops: vec![WhiteboardOp {
+                    id: "op_1".to_string(),
+                    peer_id: PeerId::from("alice"),
+                    kind: "stroke".to_string(),
+                    payload: serde_json::json!({"width":3}),
+                    timestamp_ms: 12345,
+                }],
+            },
+            SignalMessage::SetLobbyEnabled { enabled: true },
+            SignalMessage::KickPeer {
+                target_peer_id: PeerId::from("bob"),
+                reason: Some("spam".to_string()),
+            },
+        ];
+
+        for msg in messages {
+            let env = SignalEnvelope::new(msg.clone());
+            let json = env.to_json().unwrap();
+            let parsed = SignalEnvelope::from_json(&json).unwrap();
+            assert_eq!(parsed.body, msg);
+        }
     }
 }

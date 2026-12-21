@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="AlvioRelay Mark">
+  <polygon points="12,50 26,14 35,14 22,50" fill="#09090B"/>
+  <polygon points="36,14 52,50 42,50 32,26" fill="#09090B"/>
+  <rect x="23" y="36.5" width="20" height="5.5" rx="0.5" fill="#0284C7"/>
+</svg>

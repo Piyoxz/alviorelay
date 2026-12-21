@@ -103,6 +103,7 @@ async fn test_client_connect_and_room_lifecycle() {
         id: PeerId::new("peer-bob-456"),
         name: "Bob".into(),
         metadata: None,
+        role: alvio_protocol::PeerRole::Participant,
     };
     let bob_track = TrackInfo {
         id: TrackId::new("trk-bob-audio"),

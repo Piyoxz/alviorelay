@@ -1,10 +1,18 @@
 export type StreamKind = 'audio' | 'video';
 export type StreamLayer = 'low' | 'medium' | 'high';
 export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'in_room' | 'reconnecting' | 'failed';
+export type PeerRole = 'host' | 'moderator' | 'participant' | 'viewer';
 export interface PeerInfo {
     id: string;
     name: string;
     metadata?: string;
+    role?: PeerRole;
+}
+export interface BreakoutRoomInfo {
+    room_id: string;
+    name: string;
+    parent_room_id: string;
+    peer_count: number;
 }
 export interface TrackInfo {
     id: string;

@@ -2,7 +2,10 @@
 
 use crate::media::SfuMediaEngine;
 use alvio_core::RoomId;
-use alvio_egress::{LiveEgressWorker, OutputFormat, RecordingConfig, RecordingManager};
+use alvio_egress::{
+    EgressEngine, EgressLayout, EgressWorkerOptions, LiveEgressWorker, OutputFormat,
+    RecordingConfig, RecordingManager,
+};
 use alvio_hooks::{WebhookDispatcher, WebhookEvent};
 use alvio_observe::get_metrics;
 use axum::{
@@ -64,6 +67,16 @@ pub struct StartEgressRequest {
     #[serde(default)]
     pub format: Option<String>,
     #[serde(default)]
+    pub engine: Option<String>,
+    #[serde(default)]
+    pub layout: Option<String>,
+    #[serde(default)]
+    pub grid_slots: Option<usize>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
     pub destination_path: Option<String>,
     #[serde(default = "default_true")]
     pub record_audio: bool,
@@ -87,6 +100,8 @@ pub struct StartEgressResponse {
     pub session_id: String,
     pub room_id: String,
     pub format: OutputFormat,
+    pub engine: EgressEngine,
+    pub layout: EgressLayout,
     pub destination_path: String,
     pub ffmpeg_mock: bool,
 }
@@ -128,10 +143,57 @@ async fn start_handler(
         );
     }
 
+    let requested_engine = match req
+        .engine
+        .as_deref()
+        .unwrap_or("auto")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "auto" => EgressEngine::Auto,
+        "native" | "native_webm" => EgressEngine::NativeWebm,
+        "ffmpeg" => EgressEngine::Ffmpeg,
+        other => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": format!("Unsupported egress engine '{other}': expected auto, native_webm, or ffmpeg")
+                })),
+            );
+        }
+    };
+
+    let layout = match req
+        .layout
+        .as_deref()
+        .unwrap_or("single")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "single" => EgressLayout::Single,
+        "grid" => EgressLayout::Grid,
+        "speaker" => EgressLayout::Speaker,
+        other => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": format!("Unsupported egress layout '{other}': expected single, grid, or speaker")
+                })),
+            );
+        }
+    };
+
+    let default_fmt = if requested_engine == EgressEngine::NativeWebm {
+        "webm"
+    } else {
+        "mp4"
+    };
     let format = match req
         .format
         .as_deref()
-        .unwrap_or("mp4")
+        .unwrap_or(default_fmt)
         .to_ascii_lowercase()
         .as_str()
     {
@@ -147,6 +209,10 @@ async fn start_handler(
             );
         }
     };
+
+    let grid_slots = req.grid_slots.unwrap_or(4).clamp(1, 9);
+    let width = req.width.unwrap_or(1280).clamp(320, 3840);
+    let height = req.height.unwrap_or(720).clamp(240, 2160);
 
     let room_id = match RoomId::try_new_url_safe(req.room_id.trim()) {
         Ok(id) => id,
@@ -175,6 +241,11 @@ async fn start_handler(
         destination_path: destination_path.clone(),
         record_audio: req.record_audio,
         record_video: req.record_video,
+        engine: requested_engine,
+        layout,
+        grid_slots,
+        width,
+        height,
     };
 
     let (session_id, tap) = match state.manager.start_recording(config) {
@@ -208,12 +279,21 @@ async fn start_handler(
         );
     };
 
-    let worker = match LiveEgressWorker::spawn(
+    let worker = match LiveEgressWorker::spawn_with_options(
         session_id.clone(),
         format,
         destination_path.clone(),
         req.record_audio,
         req.record_video,
+        EgressWorkerOptions {
+            engine: requested_engine,
+            layout,
+            grid_slots,
+            width,
+            height,
+            audio_pt: 111,
+            video_pt: 96,
+        },
         rx,
         Arc::clone(state.manager.storage()),
     ) {
@@ -234,6 +314,8 @@ async fn start_handler(
     };
 
     let ffmpeg_mock = worker.is_mock();
+    let active_engine = worker.active_engine();
+    let active_layout = worker.active_layout();
     state.workers.insert(session_id.clone(), worker);
     state
         .session_rooms
@@ -249,7 +331,15 @@ async fn start_handler(
         &destination_path,
     ));
 
-    info!(%session_id, %room_id, %destination_path, ffmpeg_mock, "Egress recording started");
+    info!(
+        %session_id,
+        %room_id,
+        %destination_path,
+        ?active_engine,
+        ?active_layout,
+        ffmpeg_mock,
+        "Egress recording started"
+    );
 
     (
         StatusCode::CREATED,
@@ -257,6 +347,8 @@ async fn start_handler(
             session_id,
             room_id: room_id.to_string(),
             format,
+            engine: active_engine,
+            layout: active_layout,
             destination_path,
             ffmpeg_mock,
         })),

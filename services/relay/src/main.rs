@@ -2,8 +2,11 @@ use alvio_core::{AlvioConfig, AlvioResult};
 use alvio_egress::RecordingManager;
 use alvio_hooks::WebhookDispatcher;
 use alvio_observe::init_telemetry;
+use alvio_protocol::PeerRole;
 use alvio_relay::{create_egress_router, EgressApiState, SfuMediaEngine};
-use alvio_signal::{create_signaling_router_with_bridge, RoomRegistry};
+use alvio_signal::{
+    create_signaling_router_with_config, AlvioJwtClaims, AuthVerifier, RoomRegistry,
+};
 use alvio_storage::LocalStorage;
 use axum::Json;
 use clap::{Parser, Subcommand};
@@ -39,6 +42,27 @@ enum Commands {
     Check,
     /// Display resolved configuration
     Config,
+    /// Mint a signed HS256 JWT access token for a room
+    Token {
+        /// Allowed room identifier
+        #[arg(long)]
+        room: String,
+        /// Subject / user identifier
+        #[arg(long)]
+        sub: String,
+        /// Optional display name claim
+        #[arg(long)]
+        name: Option<String>,
+        /// Role: host, moderator, participant, or viewer
+        #[arg(long, default_value = "participant")]
+        role: String,
+        /// Token lifetime in seconds
+        #[arg(long, default_value_t = 3600)]
+        ttl_secs: u64,
+        /// Override signing secret (defaults to config auth.secret_key)
+        #[arg(long)]
+        secret: Option<String>,
+    },
     /// Display version and build information
     Version,
 }
@@ -80,6 +104,46 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let config = AlvioConfig::load_from_file_or_default(&config_path)?;
             let json = serde_json::to_string_pretty(&config.redacted())?;
             println!("{json}");
+        }
+        Commands::Token {
+            room,
+            sub,
+            name,
+            role,
+            ttl_secs,
+            secret,
+        } => {
+            let config = AlvioConfig::load_from_file_or_default(&config_path)?;
+            let signing_secret = secret
+                .or(config.auth.secret_key)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("Missing signing secret: pass --secret or set auth.secret_key / ALVIO_AUTH_SECRET_KEY")?;
+            let parsed_role = match role.to_ascii_lowercase().as_str() {
+                "host" => PeerRole::Host,
+                "moderator" => PeerRole::Moderator,
+                "participant" => PeerRole::Participant,
+                "viewer" => PeerRole::Viewer,
+                other => {
+                    return Err(format!(
+                        "Unsupported role '{other}': expected host, moderator, participant, or viewer"
+                    )
+                    .into());
+                }
+            };
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let claims = AlvioJwtClaims {
+                sub,
+                name,
+                room: Some(room),
+                role: parsed_role,
+                exp: now.saturating_add(ttl_secs),
+                nbf: Some(now.saturating_sub(5)),
+                iss: Some(config.server.node_id),
+            };
+            println!("{}", AuthVerifier::sign_hs256(&signing_secret, &claims)?);
         }
         Commands::Start { port } => {
             let mut config = AlvioConfig::load_from_file_or_default(&config_path)?;
@@ -163,10 +227,12 @@ async fn run_server_lifecycle(config: &AlvioConfig) -> AlvioResult<()> {
     );
     let egress_router = create_egress_router(egress_state);
 
-    let signaling_app = create_signaling_router_with_bridge(
+    let auth_verifier = Arc::new(AuthVerifier::from_config(&config.auth)?);
+    let signaling_app = create_signaling_router_with_config(
         registry.clone(),
         config.server.node_id.clone(),
         Some(Arc::new(media_engine.clone())),
+        auth_verifier,
     );
 
     alvio_observe::init_server_start_time();

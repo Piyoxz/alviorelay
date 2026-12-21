@@ -90,6 +90,45 @@ class AlvioDemoApp {
     this.raiseHandBtn = document.getElementById('raiseHandBtn');
     this.reactionStage = document.getElementById('reactionStage');
     this.toggleRecordBtn = document.getElementById('toggleRecordBtn');
+    this.recordPopover = document.getElementById('recordPopover');
+    this.recEngineBadge = document.getElementById('recEngineBadge');
+    this.recFormatSelect = document.getElementById('recFormatSelect');
+    this.recLayoutSelect = document.getElementById('recLayoutSelect');
+    this.recordActionBtn = document.getElementById('recordActionBtn');
+
+    // Host, Lobby & Breakout Rooms
+    this.toggleHostBtn = document.getElementById('toggleHostBtn');
+    this.hostPopover = document.getElementById('hostPopover');
+    this.hostRoleBadge = document.getElementById('hostRoleBadge');
+    this.hostLockToggle = document.getElementById('hostLockToggle');
+    this.hostLobbyToggle = document.getElementById('hostLobbyToggle');
+    this.lobbyWaitingList = document.getElementById('lobbyWaitingList');
+    this.breakoutNamesInput = document.getElementById('breakoutNamesInput');
+    this.createBreakoutBtn = document.getElementById('createBreakoutBtn');
+    this.breakoutList = document.getElementById('breakoutList');
+    this.breakoutBroadcastInput = document.getElementById('breakoutBroadcastInput');
+    this.broadcastBreakoutBtn = document.getElementById('broadcastBreakoutBtn');
+    this.closeBreakoutsBtn = document.getElementById('closeBreakoutsBtn');
+
+    // Collaborative Whiteboard
+    this.toggleWhiteboardBtn = document.getElementById('toggleWhiteboardBtn');
+    this.whiteboardModal = document.getElementById('whiteboardModal');
+    this.closeWhiteboardBtn = document.getElementById('closeWhiteboardBtn');
+    this.wbStatusBadge = document.getElementById('wbStatusBadge');
+    this.wbToolButtons = document.querySelectorAll('#wbToolGroup .fx-chip');
+    this.wbColorButtons = document.querySelectorAll('#wbColorGroup .wb-color-swatch');
+    this.wbWidthRange = document.getElementById('wbWidthRange');
+    this.wbUndoBtn = document.getElementById('wbUndoBtn');
+    this.wbClearBtn = document.getElementById('wbClearBtn');
+    this.wbExportPngBtn = document.getElementById('wbExportPngBtn');
+    this.whiteboardCanvas = document.getElementById('whiteboardCanvas');
+    this.wbCtx = this.whiteboardCanvas ? this.whiteboardCanvas.getContext('2d') : null;
+
+    // E2EE Chat Bar
+    this.e2eeToggle = document.getElementById('e2eeToggle');
+    this.e2eePassphraseInput = document.getElementById('e2eePassphraseInput');
+    this.e2eeApplyBtn = document.getElementById('e2eeApplyBtn');
+    this.e2eeStatusBadge = document.getElementById('e2eeStatusBadge');
 
     // Chat Drawer
     this.chatDrawer = document.getElementById('chatDrawer');
@@ -138,6 +177,26 @@ class AlvioDemoApp {
     this.isHandRaised = false;
     this.isRecording = false;
     this.recordingSessionId = null;
+
+    // v0.3.0 Host, Lobby, Breakout, E2EE & Whiteboard state
+    this.currentRoomId = '';
+    this.parentRoomId = '';
+    this.peerRole = 'participant';
+    this.roomLocked = false;
+    this.lobbyEnabled = false;
+    this.waitingPeers = new Map();
+    this.breakoutRooms = [];
+    this.e2eeEnabled = false;
+    this.e2eeKey = null;
+    this.e2eeKeyId = '';
+    this.wbOps = [];
+    this.wbTool = 'pen';
+    this.wbColor = '#00e5ff';
+    this.wbWidth = 3;
+    this.wbDrawing = false;
+    this.wbPoints = [];
+    this.wbStart = null;
+    this.wbOpSeq = 0;
 
     // SDK Guide Modal
     this.openGuideBtn = document.getElementById('openGuideBtn');
@@ -268,8 +327,116 @@ class AlvioDemoApp {
       this.raiseHandBtn.addEventListener('click', () => this.toggleRaiseHand());
     }
     if (this.toggleRecordBtn) {
-      this.toggleRecordBtn.addEventListener('click', () => void this.toggleRecording());
+      this.toggleRecordBtn.addEventListener('click', () => {
+        if (!this.recordPopover) {
+          void this.toggleRecording();
+          return;
+        }
+        const opening = this.recordPopover.classList.contains('hidden');
+        this.closeAllPopovers();
+        if (opening) {
+          this.recordPopover.classList.remove('hidden');
+          this.toggleRecordBtn.classList.add('active-accent');
+        }
+      });
     }
+    if (this.recFormatSelect || this.recLayoutSelect) {
+      const syncRecBadge = () => {
+        const fmt = this.recFormatSelect?.value || 'webm';
+        const layout = this.recLayoutSelect?.value || 'single';
+        if (this.recEngineBadge) {
+          this.recEngineBadge.textContent =
+            fmt === 'webm' && layout === 'single' ? 'Pure Rust' : 'FFmpeg Isolated';
+        }
+      };
+      this.recFormatSelect?.addEventListener('change', syncRecBadge);
+      this.recLayoutSelect?.addEventListener('change', syncRecBadge);
+    }
+    if (this.recordActionBtn) {
+      this.recordActionBtn.addEventListener('click', () => void this.toggleRecording());
+    }
+
+    // Host, Lobby & Breakout controls
+    if (this.toggleHostBtn && this.hostPopover) {
+      this.toggleHostBtn.addEventListener('click', () => {
+        const opening = this.hostPopover.classList.contains('hidden');
+        this.closeAllPopovers();
+        if (opening) {
+          this.hostPopover.classList.remove('hidden');
+          this.toggleHostBtn.classList.add('active-accent');
+        }
+      });
+    }
+    if (this.hostLockToggle) {
+      this.hostLockToggle.addEventListener('change', () => {
+        this.setRoomLock(this.hostLockToggle.checked);
+      });
+    }
+    if (this.hostLobbyToggle) {
+      this.hostLobbyToggle.addEventListener('change', () => {
+        this.setLobbyEnabled(this.hostLobbyToggle.checked);
+      });
+    }
+    if (this.createBreakoutBtn) {
+      this.createBreakoutBtn.addEventListener('click', () => this.createBreakoutRooms());
+    }
+    if (this.broadcastBreakoutBtn) {
+      this.broadcastBreakoutBtn.addEventListener('click', () => this.broadcastToBreakouts());
+    }
+    if (this.closeBreakoutsBtn) {
+      this.closeBreakoutsBtn.addEventListener('click', () => this.closeBreakoutRooms());
+    }
+
+    // E2EE Chat bar
+    if (this.e2eeApplyBtn) {
+      this.e2eeApplyBtn.addEventListener('click', () => void this.applyE2eePassphrase());
+    }
+    if (this.e2eeToggle) {
+      this.e2eeToggle.addEventListener('change', () => {
+        if (this.e2eeToggle.checked) {
+          void this.applyE2eePassphrase();
+        } else {
+          this.disableE2ee();
+        }
+      });
+    }
+
+    // Collaborative Whiteboard modal & canvas events
+    if (this.toggleWhiteboardBtn && this.whiteboardModal) {
+      this.toggleWhiteboardBtn.addEventListener('click', () => this.toggleWhiteboardModal());
+    }
+    if (this.closeWhiteboardBtn) {
+      this.closeWhiteboardBtn.addEventListener('click', () => this.toggleWhiteboardModal(false));
+    }
+    this.wbToolButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.wbToolButtons.forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        this.wbTool = btn.getAttribute('data-wb-tool') || 'pen';
+      });
+    });
+    this.wbColorButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.wbColorButtons.forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        this.wbColor = btn.getAttribute('data-wb-color') || '#00e5ff';
+      });
+    });
+    if (this.wbWidthRange) {
+      this.wbWidthRange.addEventListener('input', () => {
+        this.wbWidth = Number(this.wbWidthRange.value) || 3;
+      });
+    }
+    if (this.wbUndoBtn) {
+      this.wbUndoBtn.addEventListener('click', () => this.undoWhiteboard());
+    }
+    if (this.wbClearBtn) {
+      this.wbClearBtn.addEventListener('click', () => this.clearWhiteboard());
+    }
+    if (this.wbExportPngBtn) {
+      this.wbExportPngBtn.addEventListener('click', () => this.exportWhiteboardPng());
+    }
+    this.bindWhiteboardCanvas();
     if (this.audioStudioToggle) {
       this.audioStudioToggle.addEventListener('change', () => this.applyAudioStudioProfile());
     }
@@ -290,7 +457,7 @@ class AlvioDemoApp {
     // Chat submit
     this.chatForm.addEventListener('submit', (e) => {
       e.preventDefault();
-      this.sendChatMessage();
+      void this.sendChatMessage();
     });
 
     // Stats HUD toggles
@@ -569,11 +736,32 @@ class AlvioDemoApp {
       case 'ack':
         this.selfPeerId = envelope.payload?.peer_id || this.selfPeerId;
         break;
-      case 'room_joined':
-        for (const p of envelope.payload?.peers || []) {
-          this.addRemotePeer(p.id, p.name);
+      case 'room_joined': {
+        const joinedRoomId = envelope.payload?.room_id || this.currentRoomId;
+        this.currentRoomId = joinedRoomId;
+        if (!this.parentRoomId && joinedRoomId && !joinedRoomId.includes('__bo_')) {
+          this.parentRoomId = joinedRoomId;
         }
+        this.displayRoomName.textContent = joinedRoomId;
+        this.setStatus('connected', `Aktif: ${joinedRoomId}`);
+        this.selfPeerId = envelope.payload?.self_peer_id || this.selfPeerId;
+
+        // Clear stale tiles when switching between main room and breakout rooms.
+        this.peers.clear();
+        this.videoGrid.querySelectorAll('.video-tile:not(.local-tile)').forEach((t) => t.remove());
+
+        for (const p of envelope.payload?.peers || []) {
+          if (p.id === this.selfPeerId && p.role) {
+            this.updateLocalRole(p.role);
+          } else {
+            this.addRemotePeer(p.id, p.name);
+          }
+        }
+        this.updatePeerCounter();
+        this.renderBreakoutRooms();
+        this.sendSignal('whiteboard_sync_request', {});
         break;
+      }
       case 'peer_joined':
         if (envelope.payload?.peer) {
           this.addRemotePeer(envelope.payload.peer.id, envelope.payload.peer.name);
@@ -582,6 +770,94 @@ class AlvioDemoApp {
         break;
       case 'peer_left':
         this.removeRemotePeer(envelope.payload?.peer_id);
+        break;
+      case 'room_state_updated':
+        this.roomLocked = Boolean(envelope.payload?.locked);
+        this.lobbyEnabled = Boolean(envelope.payload?.lobby_enabled);
+        if (this.hostLockToggle) this.hostLockToggle.checked = this.roomLocked;
+        if (this.hostLobbyToggle) this.hostLobbyToggle.checked = this.lobbyEnabled;
+        this.appendChatMessage(
+          'system',
+          `Status ruangan: ${this.roomLocked ? 'Terkunci' : 'Terbuka'} • Lobby ${this.lobbyEnabled ? 'Aktif' : 'Nonaktif'}.`,
+        );
+        break;
+      case 'waiting_in_lobby':
+        this.setStatus('connecting', `Lobby: ${envelope.payload?.room_id || ''}`);
+        this.appendChatMessage('system', envelope.payload?.message || 'Menunggu persetujuan host di ruang tunggu...');
+        break;
+      case 'lobby_peer_waiting':
+        if (envelope.payload?.peer?.id) {
+          this.waitingPeers.set(envelope.payload.peer.id, envelope.payload.peer);
+          this.renderWaitingPeers();
+          this.appendChatMessage('system', `${envelope.payload.peer.name} menunggu di lobby.`);
+        }
+        break;
+      case 'lobby_rejected':
+        this.appendChatMessage('system', `Permintaan masuk ditolak: ${envelope.payload?.reason || 'Ditolak host'}`);
+        this.leaveRoom();
+        break;
+      case 'peer_kicked':
+        this.appendChatMessage('system', `Anda dikeluarkan dari ruangan: ${envelope.payload?.reason || 'Oleh moderator'}`);
+        this.leaveRoom();
+        break;
+      case 'mute_requested':
+        if (envelope.payload?.kind === 'audio' && !this.isAudioMuted) {
+          this.toggleMicrophone();
+        } else if (envelope.payload?.kind === 'video' && !this.isVideoOff) {
+          this.toggleCamera();
+        }
+        this.appendChatMessage('system', `Host meminta Anda mematikan ${envelope.payload?.kind || 'media'}.`);
+        break;
+      case 'peer_role_updated':
+        if (envelope.payload?.peer_id === this.selfPeerId) {
+          this.updateLocalRole(envelope.payload.role);
+          this.appendChatMessage('system', `Peran Anda diperbarui menjadi: ${envelope.payload.role}`);
+        }
+        break;
+      case 'breakout_rooms_updated':
+        this.parentRoomId = envelope.payload?.parent_room_id || this.parentRoomId;
+        this.breakoutRooms = Array.isArray(envelope.payload?.rooms) ? envelope.payload.rooms : [];
+        this.renderBreakoutRooms();
+        break;
+      case 'move_to_room': {
+        const target = envelope.payload?.target_room_id;
+        if (target) {
+          this.appendChatMessage(
+            'system',
+            `Berpindah ke ruangan "${envelope.payload?.room_name || target}" (${envelope.payload?.reason || 'breakout'}).`,
+          );
+          this.switchToRoom(target);
+        }
+        break;
+      }
+      case 'breakout_announcement':
+        this.appendChatMessage(
+          'system',
+          `📢 [${envelope.payload?.from_peer_name || 'Host'}] ${envelope.payload?.message || ''}`,
+        );
+        break;
+      case 'encrypted_message_received':
+        void this.handleEncryptedMessageReceived(envelope.payload);
+        break;
+      case 'whiteboard_event':
+        if (envelope.payload?.op) {
+          this.applyWhiteboardOp(envelope.payload.op);
+        }
+        break;
+      case 'whiteboard_snapshot':
+        if (Array.isArray(envelope.payload?.ops)) {
+          this.wbOps = envelope.payload.ops.slice(-500);
+          this.redrawWhiteboard();
+          if (this.wbStatusBadge) {
+            this.wbStatusBadge.textContent = `Tersinkron (${this.wbOps.length} op)`;
+          }
+        }
+        break;
+      case 'error':
+        this.appendChatMessage(
+          'system',
+          `Error [${envelope.payload?.code || 'ERR'}]: ${envelope.payload?.message || 'Terjadi kesalahan.'}`,
+        );
         break;
       case 'data_received': {
         const raw = envelope.payload?.payload;
@@ -648,8 +924,12 @@ class AlvioDemoApp {
   enterInteractiveDemoMode(roomId, peerName) {
     this.isDemoMode = true;
     this.isInRoom = true;
+    this.currentRoomId = roomId;
+    this.parentRoomId = roomId;
+    this.updateLocalRole('host');
     this.setStatus('connected', `Demo Mode: ${roomId}`);
     document.getElementById('joinBanner').classList.add('hidden');
+    this.redrawWhiteboard();
 
     this.appendChatMessage('system', `Anda memasuki demo interaktif AlvioRelay SFU di ruangan "${roomId}".`);
 
@@ -802,12 +1082,38 @@ class AlvioDemoApp {
     render();
   }
 
-  sendChatMessage() {
+  async sendChatMessage() {
     const text = this.chatInput.value.trim();
     if (!text) return;
 
-    this.appendChatMessage('you', text);
     this.chatInput.value = '';
+
+    if (this.e2eeEnabled && this.e2eeKey) {
+      this.appendChatMessage('you', text, undefined, true);
+      try {
+        const encrypted = await this.encryptE2eeText(text);
+        if (!this.isDemoMode) {
+          this.sendSignal('encrypted_message', {
+            destination_peer_ids: [],
+            key_id: encrypted.keyId,
+            iv_b64: encrypted.ivB64,
+            ciphertext_b64: encrypted.ciphertextB64,
+            sender_pub_key_b64: null,
+          });
+        } else {
+          // Verify decrypt roundtrip locally in demo mode.
+          const roundtrip = await this.decryptE2eeText(encrypted.ivB64, encrypted.ciphertextB64);
+          setTimeout(() => {
+            this.appendChatMessage('remote', `[Echo terdekripsi] ${roundtrip}`, 'Sarah Tan', true);
+          }, 700);
+        }
+      } catch (err) {
+        this.appendChatMessage('system', `Gagal mengenkripsi pesan E2EE: ${err.message || err}`);
+      }
+      return;
+    }
+
+    this.appendChatMessage('you', text);
 
     if (!this.isDemoMode) {
       this.sendSignal('data_message', {
@@ -829,21 +1135,22 @@ class AlvioDemoApp {
     }
   }
 
-  appendChatMessage(type, text, senderName) {
+  appendChatMessage(type, text, senderName, isEncrypted = false) {
     const msgDiv = document.createElement('div');
     msgDiv.className = `chat-msg ${type}`;
+    const lockBadge = isEncrypted ? '<span class="msg-e2ee-lock">🔒 E2EE</span>' : '';
 
     if (type === 'system') {
-      msgDiv.innerHTML = `<span class="system-text">${text}</span>`;
+      msgDiv.innerHTML = `<span class="system-text">${this.escapeHTML(String(text || ''))}</span>`;
     } else if (type === 'you') {
       msgDiv.innerHTML = `
-        <span class="msg-sender">Anda</span>
-        <div class="msg-bubble">${this.escapeHTML(text)}</div>
+        <span class="msg-sender">Anda${lockBadge}</span>
+        <div class="msg-bubble">${this.escapeHTML(String(text || ''))}</div>
       `;
     } else {
       msgDiv.innerHTML = `
-        <span class="msg-sender">${this.escapeHTML(senderName || 'Peserta')}</span>
-        <div class="msg-bubble">${this.escapeHTML(text)}</div>
+        <span class="msg-sender">${this.escapeHTML(String(senderName || 'Peserta'))}${lockBadge}</span>
+        <div class="msg-bubble">${this.escapeHTML(String(text || ''))}</div>
       `;
       // Show unread indicator if drawer is closed
       if (this.chatDrawer.classList.contains('hidden')) {
@@ -1144,6 +1451,22 @@ class AlvioDemoApp {
     this.isHandRaised = false;
     this.isRecording = false;
     this.recordingSessionId = null;
+    this.currentRoomId = '';
+    this.parentRoomId = '';
+    this.roomLocked = false;
+    this.lobbyEnabled = false;
+    this.waitingPeers.clear();
+    this.breakoutRooms = [];
+    this.wbOps = [];
+    this.updateLocalRole('participant');
+    if (this.hostLockToggle) this.hostLockToggle.checked = false;
+    if (this.hostLobbyToggle) this.hostLobbyToggle.checked = false;
+    this.renderWaitingPeers();
+    this.renderBreakoutRooms();
+    this.redrawWhiteboard();
+    this.disableE2ee();
+    this.toggleWhiteboardModal(false);
+    this.closeAllPopovers();
     this.toggleRecordBtn?.classList.remove('recording');
     this.raiseHandBtn?.classList.remove('active');
     this.setTileHandRaised(this.selfPeerId, false);
@@ -1158,10 +1481,14 @@ class AlvioDemoApp {
     this.audioStudioPopover?.classList.add('hidden');
     this.captionsPopover?.classList.add('hidden');
     this.reactionsPopover?.classList.add('hidden');
+    this.recordPopover?.classList.add('hidden');
+    this.hostPopover?.classList.add('hidden');
     this.toggleFxBtn?.classList.remove('active-accent');
     this.toggleAudioStudioBtn?.classList.remove('active-accent');
     this.toggleCcBtn?.classList.remove('active-accent');
     this.toggleReactionsBtn?.classList.remove('active-accent');
+    this.toggleRecordBtn?.classList.remove('active-accent');
+    this.toggleHostBtn?.classList.remove('active-accent');
   }
 
   setCaptionsEnabled(enabled) {
@@ -1425,13 +1752,21 @@ class AlvioDemoApp {
       this.appendChatMessage('system', 'Silakan gabung ruangan terlebih dahulu sebelum merekam.');
       return;
     }
+    const format = this.recFormatSelect?.value || 'webm';
+    const layout = this.recLayoutSelect?.value || 'single';
+    const engine = format === 'webm' && layout === 'single' ? 'native_webm' : 'auto';
+    const gridSlots = layout === 'single' ? 1 : 4;
+
     if (this.isDemoMode) {
       this.isRecording = !this.isRecording;
       this.toggleRecordBtn?.classList.toggle('recording', this.isRecording);
+      if (this.recordActionBtn) {
+        this.recordActionBtn.textContent = this.isRecording ? 'Hentikan Rekaman' : 'Mulai Rekam';
+      }
       this.appendChatMessage(
         'system',
         this.isRecording
-          ? 'Mode Demo: Rekaman disimulasikan (aktifkan server dengan ALVIO_EGRESS_ENABLED=true untuk file asli).'
+          ? `Mode Demo: Rekaman dimulai (${format.toUpperCase()} • engine=${engine} • layout=${layout}).`
           : 'Mode Demo: Rekaman dihentikan.',
       );
       return;
@@ -1443,7 +1778,13 @@ class AlvioDemoApp {
         const resp = await fetch(`${base}/api/egress/start`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ room_id: roomId, format: 'mp4' }),
+          body: JSON.stringify({
+            room_id: roomId,
+            format,
+            engine,
+            layout,
+            grid_slots: gridSlots,
+          }),
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
@@ -1453,7 +1794,11 @@ class AlvioDemoApp {
         this.isRecording = true;
         this.recordingSessionId = data.session_id;
         this.toggleRecordBtn?.classList.add('recording');
-        this.appendChatMessage('system', `Rekaman dimulai (${data.destination_path}).`);
+        if (this.recordActionBtn) this.recordActionBtn.textContent = 'Hentikan Rekaman';
+        this.appendChatMessage(
+          'system',
+          `Rekaman dimulai (${data.destination_path} • ${data.engine || engine} • ${data.layout || layout}).`,
+        );
       } else {
         const resp = await fetch(`${base}/api/egress/stop`, {
           method: 'POST',
@@ -1464,6 +1809,7 @@ class AlvioDemoApp {
         this.isRecording = false;
         this.recordingSessionId = null;
         this.toggleRecordBtn?.classList.remove('recording');
+        if (this.recordActionBtn) this.recordActionBtn.textContent = 'Mulai Rekam';
         this.appendChatMessage(
           'system',
           resp.ok
@@ -1474,6 +1820,528 @@ class AlvioDemoApp {
     } catch (err) {
       this.appendChatMessage('system', `Error egress API: ${err.message || err}`);
     }
+  }
+
+  // =========================================================================
+  // V0.3.0: HOST MODERATION, LOBBY & BREAKOUT ROOMS
+  // =========================================================================
+
+  updateLocalRole(role) {
+    this.peerRole = role || 'participant';
+    if (this.hostRoleBadge) {
+      this.hostRoleBadge.textContent =
+        this.peerRole.charAt(0).toUpperCase() + this.peerRole.slice(1);
+    }
+  }
+
+  switchToRoom(targetRoomId) {
+    if (!targetRoomId) return;
+    if (this.isDemoMode) {
+      this.currentRoomId = targetRoomId;
+      this.displayRoomName.textContent = targetRoomId;
+      this.setStatus('connected', `Demo Mode: ${targetRoomId}`);
+      this.renderBreakoutRooms();
+      this.appendChatMessage('system', `Mode Demo: berpindah ke ruangan "${targetRoomId}".`);
+      return;
+    }
+    const peerName = this.peerNameInput.value.trim() || 'Budi Developer';
+    this.sendSignal('join', { room_id: targetRoomId, peer_name: peerName });
+  }
+
+  setRoomLock(locked) {
+    this.roomLocked = Boolean(locked);
+    if (this.isDemoMode) {
+      this.appendChatMessage('system', `Mode Demo: Ruangan ${this.roomLocked ? 'dikunci' : 'dibuka'}.`);
+      return;
+    }
+    this.sendSignal('set_room_lock', { locked: this.roomLocked });
+  }
+
+  setLobbyEnabled(enabled) {
+    this.lobbyEnabled = Boolean(enabled);
+    if (this.isDemoMode) {
+      this.appendChatMessage('system', `Mode Demo: Lobby ${this.lobbyEnabled ? 'diaktifkan' : 'dinonaktifkan'}.`);
+      return;
+    }
+    this.sendSignal('set_lobby_enabled', { enabled: this.lobbyEnabled });
+  }
+
+  renderWaitingPeers() {
+    if (!this.lobbyWaitingList) return;
+    if (this.waitingPeers.size === 0) {
+      this.lobbyWaitingList.innerHTML = '<div class="host-empty">Tidak ada peserta menunggu.</div>';
+      return;
+    }
+    this.lobbyWaitingList.innerHTML = '';
+    this.waitingPeers.forEach((peer, peerId) => {
+      const row = document.createElement('div');
+      row.className = 'lobby-item';
+      const label = document.createElement('span');
+      label.textContent = peer.name || peerId;
+      const actions = document.createElement('div');
+      actions.className = 'lobby-item-actions';
+
+      const approveBtn = document.createElement('button');
+      approveBtn.type = 'button';
+      approveBtn.className = 'fx-chip';
+      approveBtn.textContent = 'Terima';
+      approveBtn.addEventListener('click', () => {
+        this.sendSignal('approve_waiting_peer', { target_peer_id: peerId });
+        this.waitingPeers.delete(peerId);
+        this.renderWaitingPeers();
+      });
+
+      const rejectBtn = document.createElement('button');
+      rejectBtn.type = 'button';
+      rejectBtn.className = 'fx-chip host-danger-btn';
+      rejectBtn.textContent = 'Tolak';
+      rejectBtn.addEventListener('click', () => {
+        this.sendSignal('reject_waiting_peer', { target_peer_id: peerId, reason: 'Ditolak oleh host' });
+        this.waitingPeers.delete(peerId);
+        this.renderWaitingPeers();
+      });
+
+      actions.appendChild(approveBtn);
+      actions.appendChild(rejectBtn);
+      row.appendChild(label);
+      row.appendChild(actions);
+      this.lobbyWaitingList.appendChild(row);
+    });
+  }
+
+  createBreakoutRooms() {
+    const raw = (this.breakoutNamesInput?.value || '').trim();
+    const names = raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (names.length === 0) {
+      this.appendChatMessage('system', 'Masukkan minimal satu nama breakout room (pisahkan dengan koma).');
+      return;
+    }
+    if (this.breakoutNamesInput) this.breakoutNamesInput.value = '';
+    if (this.isDemoMode) {
+      const base = this.parentRoomId || this.roomIdInput.value.trim() || 'ruang-utama';
+      this.breakoutRooms = names.map((name, idx) => ({
+        room_id: `${base}__bo_${idx + 1}`,
+        name,
+        parent_room_id: base,
+        peer_count: 0,
+      }));
+      this.renderBreakoutRooms();
+      this.appendChatMessage('system', `Mode Demo: ${names.length} breakout room dibuat.`);
+      return;
+    }
+    this.sendSignal('create_breakout_rooms', { names });
+  }
+
+  renderBreakoutRooms() {
+    if (!this.breakoutList) return;
+    if (this.breakoutRooms.length === 0) {
+      this.breakoutList.innerHTML = '<div class="host-empty">Belum ada breakout room aktif.</div>';
+      return;
+    }
+    this.breakoutList.innerHTML = '';
+
+    if (this.parentRoomId) {
+      const mainBtn = document.createElement('button');
+      mainBtn.type = 'button';
+      mainBtn.className = `breakout-chip ${this.currentRoomId === this.parentRoomId ? 'active' : ''}`;
+      mainBtn.textContent = `Ruang Utama (${this.parentRoomId})`;
+      mainBtn.addEventListener('click', () => this.switchToRoom(this.parentRoomId));
+      this.breakoutList.appendChild(mainBtn);
+    }
+
+    for (const room of this.breakoutRooms) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `breakout-chip ${this.currentRoomId === room.room_id ? 'active' : ''}`;
+      const title = document.createElement('span');
+      title.textContent = room.name || room.room_id;
+      const count = document.createElement('span');
+      count.textContent = `${room.peer_count || 0} org`;
+      btn.appendChild(title);
+      btn.appendChild(count);
+      btn.addEventListener('click', () => this.switchToRoom(room.room_id));
+      this.breakoutList.appendChild(btn);
+    }
+  }
+
+  broadcastToBreakouts() {
+    const message = (this.breakoutBroadcastInput?.value || '').trim();
+    if (!message) return;
+    if (this.breakoutBroadcastInput) this.breakoutBroadcastInput.value = '';
+    if (this.isDemoMode) {
+      this.appendChatMessage('system', `📢 [Demo Host] ${message}`);
+      return;
+    }
+    this.sendSignal('broadcast_to_breakouts', { message });
+  }
+
+  closeBreakoutRooms() {
+    if (this.isDemoMode) {
+      this.breakoutRooms = [];
+      if (this.parentRoomId) this.currentRoomId = this.parentRoomId;
+      this.displayRoomName.textContent = this.currentRoomId || this.roomIdInput.value.trim();
+      this.renderBreakoutRooms();
+      this.appendChatMessage('system', 'Mode Demo: Semua breakout room ditutup.');
+      return;
+    }
+    this.sendSignal('close_breakout_rooms', {});
+  }
+
+  // =========================================================================
+  // V0.3.0: ZERO-KNOWLEDGE WEBCRYPTO E2EE CHAT (PBKDF2-SHA256 + AES-256-GCM)
+  // =========================================================================
+
+  bytesToBase64(bytes) {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  base64ToBytes(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  async applyE2eePassphrase() {
+    const passphrase = (this.e2eePassphraseInput?.value || '').trim();
+    if (!passphrase) {
+      this.disableE2ee();
+      this.appendChatMessage('system', 'Masukkan passphrase untuk mengaktifkan E2EE Chat.');
+      return;
+    }
+    if (!window.crypto?.subtle) {
+      this.disableE2ee();
+      this.appendChatMessage('system', 'WebCrypto API tidak tersedia (gunakan HTTPS atau localhost).');
+      return;
+    }
+    try {
+      const roomScope = this.currentRoomId || this.roomIdInput.value.trim() || 'ruang-utama';
+      const enc = new TextEncoder();
+      const baseKey = await window.crypto.subtle.importKey(
+        'raw',
+        enc.encode(passphrase),
+        'PBKDF2',
+        false,
+        ['deriveKey'],
+      );
+      this.e2eeKey = await window.crypto.subtle.deriveKey(
+        {
+          name: 'PBKDF2',
+          salt: enc.encode(`alvio-e2ee-v1:${roomScope}`),
+          iterations: 100000,
+          hash: 'SHA-256',
+        },
+        baseKey,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['encrypt', 'decrypt'],
+      );
+      const digest = await window.crypto.subtle.digest(
+        'SHA-256',
+        enc.encode(`fp:${roomScope}:${passphrase}`),
+      );
+      this.e2eeKeyId = Array.from(new Uint8Array(digest).slice(0, 4))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      this.e2eeEnabled = true;
+      if (this.e2eeToggle) this.e2eeToggle.checked = true;
+      if (this.e2eeStatusBadge) {
+        this.e2eeStatusBadge.textContent = `ON • ${this.e2eeKeyId}`;
+        this.e2eeStatusBadge.classList.remove('off');
+        this.e2eeStatusBadge.classList.add('on');
+      }
+      this.appendChatMessage('system', `E2EE Chat aktif (ID kunci: ${this.e2eeKeyId}). Server tidak dapat membaca pesan.`);
+    } catch (err) {
+      this.disableE2ee();
+      this.appendChatMessage('system', `Gagal mengaktifkan E2EE: ${err.message || err}`);
+    }
+  }
+
+  disableE2ee() {
+    this.e2eeEnabled = false;
+    this.e2eeKey = null;
+    this.e2eeKeyId = '';
+    if (this.e2eeToggle) this.e2eeToggle.checked = false;
+    if (this.e2eeStatusBadge) {
+      this.e2eeStatusBadge.textContent = 'OFF';
+      this.e2eeStatusBadge.classList.remove('on');
+      this.e2eeStatusBadge.classList.add('off');
+    }
+  }
+
+  async encryptE2eeText(plaintext) {
+    const iv = window.crypto.getRandomValues(new Uint8Array(12));
+    const ct = await window.crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv },
+      this.e2eeKey,
+      new TextEncoder().encode(plaintext),
+    );
+    return {
+      keyId: this.e2eeKeyId,
+      ivB64: this.bytesToBase64(iv),
+      ciphertextB64: this.bytesToBase64(new Uint8Array(ct)),
+    };
+  }
+
+  async decryptE2eeText(ivB64, ciphertextB64) {
+    const pt = await window.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: this.base64ToBytes(ivB64) },
+      this.e2eeKey,
+      this.base64ToBytes(ciphertextB64),
+    );
+    return new TextDecoder().decode(pt);
+  }
+
+  async handleEncryptedMessageReceived(payload) {
+    if (!payload) return;
+    const sender = payload.source_peer_name || payload.source_peer_id || 'Peserta';
+    if (!this.e2eeEnabled || !this.e2eeKey) {
+      this.appendChatMessage('remote', '[Pesan terenkripsi E2EE — aktifkan kunci yang sama untuk membaca]', sender, true);
+      return;
+    }
+    try {
+      const plaintext = await this.decryptE2eeText(payload.iv_b64, payload.ciphertext_b64);
+      this.appendChatMessage('remote', plaintext, sender, true);
+    } catch {
+      this.appendChatMessage(
+        'remote',
+        `[Gagal dekripsi — passphrase tidak cocok (key_id: ${payload.key_id || '?'})]`,
+        sender,
+        true,
+      );
+    }
+  }
+
+  // =========================================================================
+  // V0.3.0: COLLABORATIVE WHITEBOARD (SYNC + OFFLINE DEMO + PNG EXPORT)
+  // =========================================================================
+
+  toggleWhiteboardModal(forceState) {
+    if (!this.whiteboardModal) return;
+    const opening = forceState !== undefined
+      ? forceState
+      : this.whiteboardModal.classList.contains('hidden');
+    this.closeAllPopovers();
+    this.whiteboardModal.classList.toggle('hidden', !opening);
+    this.toggleWhiteboardBtn?.classList.toggle('active-accent', opening);
+    if (opening) {
+      this.redrawWhiteboard();
+      if (!this.isDemoMode && this.isInRoom) {
+        this.sendSignal('whiteboard_sync_request', {});
+      }
+    }
+  }
+
+  getWhiteboardCoords(event) {
+    if (!this.whiteboardCanvas) return [0, 0];
+    const rect = this.whiteboardCanvas.getBoundingClientRect();
+    const scaleX = this.whiteboardCanvas.width / Math.max(1, rect.width);
+    const scaleY = this.whiteboardCanvas.height / Math.max(1, rect.height);
+    return [
+      Math.round((event.clientX - rect.left) * scaleX),
+      Math.round((event.clientY - rect.top) * scaleY),
+    ];
+  }
+
+  bindWhiteboardCanvas() {
+    if (!this.whiteboardCanvas) return;
+    this.whiteboardCanvas.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.whiteboardCanvas.setPointerCapture?.(e.pointerId);
+      const pt = this.getWhiteboardCoords(e);
+      this.wbDrawing = true;
+      this.wbStart = pt;
+      this.wbPoints = [pt];
+    });
+
+    this.whiteboardCanvas.addEventListener('pointermove', (e) => {
+      if (!this.wbDrawing) return;
+      e.preventDefault();
+      const pt = this.getWhiteboardCoords(e);
+      if (this.wbTool === 'rect' || this.wbTool === 'circle') {
+        this.redrawWhiteboard();
+        this.renderWhiteboardPreview(this.wbTool, this.wbStart, pt);
+      } else {
+        this.wbPoints.push(pt);
+        this.redrawWhiteboard();
+        this.renderWhiteboardStroke({
+          color: this.wbTool === 'eraser' ? '#0b1120' : this.wbColor,
+          width: this.wbTool === 'highlighter' ? this.wbWidth * 3 : this.wbTool === 'eraser' ? this.wbWidth * 4 : this.wbWidth,
+          alpha: this.wbTool === 'highlighter' ? 0.35 : 1,
+          points: this.wbPoints,
+        });
+      }
+    });
+
+    const finish = (e) => {
+      if (!this.wbDrawing) return;
+      this.wbDrawing = false;
+      const endPt = this.getWhiteboardCoords(e);
+      if (this.wbTool === 'rect' || this.wbTool === 'circle') {
+        if (this.wbStart) {
+          this.emitWhiteboardOp(this.wbTool, {
+            color: this.wbColor,
+            width: this.wbWidth,
+            from: this.wbStart,
+            to: endPt,
+          });
+        }
+      } else if (this.wbPoints.length >= 2) {
+        this.emitWhiteboardOp('stroke', {
+          color: this.wbTool === 'eraser' ? '#0b1120' : this.wbColor,
+          width: this.wbTool === 'highlighter' ? this.wbWidth * 3 : this.wbTool === 'eraser' ? this.wbWidth * 4 : this.wbWidth,
+          alpha: this.wbTool === 'highlighter' ? 0.35 : 1,
+          points: this.wbPoints.slice(),
+        });
+      }
+      this.wbPoints = [];
+      this.wbStart = null;
+    };
+
+    this.whiteboardCanvas.addEventListener('pointerup', finish);
+    this.whiteboardCanvas.addEventListener('pointercancel', finish);
+  }
+
+  emitWhiteboardOp(kind, payload) {
+    const opId = `wb_${this.selfPeerId}_${Date.now()}_${++this.wbOpSeq}`;
+    const op = {
+      id: opId,
+      peer_id: this.selfPeerId,
+      kind,
+      payload,
+      timestamp_ms: Date.now(),
+    };
+    this.applyWhiteboardOp(op);
+    if (!this.isDemoMode && this.isInRoom) {
+      this.sendSignal('whiteboard_update', { op_id: opId, kind, payload });
+      if (this.wbStatusBadge) this.wbStatusBadge.textContent = `Live Sync (${this.wbOps.length} op)`;
+    } else if (this.wbStatusBadge) {
+      this.wbStatusBadge.textContent = `Demo Offline (${this.wbOps.length} op)`;
+    }
+  }
+
+  applyWhiteboardOp(op) {
+    if (!op) return;
+    if (op.kind === 'clear') {
+      this.wbOps = [];
+      this.redrawWhiteboard();
+      return;
+    }
+    if (op.kind === 'undo') {
+      for (let i = this.wbOps.length - 1; i >= 0; i--) {
+        if (this.wbOps[i].peer_id === op.peer_id) {
+          this.wbOps.splice(i, 1);
+          break;
+        }
+      }
+      this.redrawWhiteboard();
+      return;
+    }
+    this.wbOps.push(op);
+    if (this.wbOps.length > 500) this.wbOps.shift();
+    this.redrawWhiteboard();
+  }
+
+  undoWhiteboard() {
+    this.emitWhiteboardOp('undo', {});
+  }
+
+  clearWhiteboard() {
+    this.emitWhiteboardOp('clear', {});
+  }
+
+  renderWhiteboardStroke(payload) {
+    const ctx = this.wbCtx;
+    const pts = payload?.points || [];
+    if (!ctx || pts.length < 2) return;
+    ctx.save();
+    ctx.globalAlpha = payload?.alpha ?? 1;
+    ctx.strokeStyle = payload?.color || '#00e5ff';
+    ctx.lineWidth = payload?.width || 3;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  renderWhiteboardPreview(kind, from, to) {
+    const ctx = this.wbCtx;
+    if (!ctx || !from || !to) return;
+    ctx.save();
+    ctx.strokeStyle = this.wbColor;
+    ctx.lineWidth = this.wbWidth;
+    if (kind === 'rect') {
+      ctx.strokeRect(from[0], from[1], to[0] - from[0], to[1] - from[1]);
+    } else if (kind === 'circle') {
+      const r = Math.hypot(to[0] - from[0], to[1] - from[1]);
+      ctx.beginPath();
+      ctx.arc(from[0], from[1], r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  redrawWhiteboard() {
+    const ctx = this.wbCtx;
+    const canvas = this.whiteboardCanvas;
+    if (!ctx || !canvas) return;
+    ctx.save();
+    ctx.fillStyle = '#0b1120';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.restore();
+
+    for (const op of this.wbOps) {
+      const p = op.payload || {};
+      if (op.kind === 'stroke') {
+        this.renderWhiteboardStroke(p);
+      } else if (op.kind === 'line' && p.from && p.to) {
+        ctx.save();
+        ctx.strokeStyle = p.color || '#00e5ff';
+        ctx.lineWidth = p.width || 3;
+        ctx.beginPath();
+        ctx.moveTo(p.from[0], p.from[1]);
+        ctx.lineTo(p.to[0], p.to[1]);
+        ctx.stroke();
+        ctx.restore();
+      } else if (op.kind === 'rect' && p.from && p.to) {
+        ctx.save();
+        ctx.strokeStyle = p.color || '#00e5ff';
+        ctx.lineWidth = p.width || 3;
+        ctx.strokeRect(p.from[0], p.from[1], p.to[0] - p.from[0], p.to[1] - p.from[1]);
+        ctx.restore();
+      } else if (op.kind === 'circle' && p.from && p.to) {
+        const r = Math.hypot(p.to[0] - p.from[0], p.to[1] - from[1]);
+        ctx.save();
+        ctx.strokeStyle = p.color || '#00e5ff';
+        ctx.lineWidth = p.width || 3;
+        ctx.beginPath();
+        ctx.arc(p.from[0], p.from[1], r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      } else if (op.kind === 'text' && p.text) {
+        ctx.save();
+        ctx.fillStyle = p.color || '#f8fafc';
+        ctx.font = `600 ${Math.max(14, (p.width || 3) * 5)}px Inter, sans-serif`;
+        ctx.fillText(String(p.text), p.x || 20, p.y || 40);
+        ctx.restore();
+      }
+    }
+  }
+
+  exportWhiteboardPng() {
+    if (!this.whiteboardCanvas) return;
+    const a = document.createElement('a');
+    a.href = this.whiteboardCanvas.toDataURL('image/png');
+    a.download = `alvio-whiteboard-${Date.now()}.png`;
+    a.click();
   }
 }
 

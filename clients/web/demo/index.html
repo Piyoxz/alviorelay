@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>AlvioRelay WebRTC SFU — Web Client Showcase & Quickstart</title>
+  <link rel="icon" type="image/svg+xml" href="logo.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800&display=swap" rel="stylesheet">
@@ -16,8 +17,10 @@
       <div class="header-left">
         <div class="brand-badge">
           <div class="brand-logo-icon">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>
+            <svg width="20" height="20" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+              <polygon points="14,50 28,14 36,14 23,50" fill="currentColor"/>
+              <polygon points="36,14 50,50 41,50 32,26" fill="currentColor" opacity="0.82"/>
+              <rect x="24" y="36" width="18" height="6" rx="1" fill="#38BDF8"/>
             </svg>
           </div>
           <div class="brand-text">
@@ -299,6 +302,133 @@
       </div>
     </div>
 
+    <!-- HYBRID EGRESS RECORDING POPOVER -->
+    <div class="studio-popover glass-panel hidden" id="recordPopover">
+      <div class="hud-header">
+        <div class="hud-title">
+          <span class="hud-dot"></span>
+          <span>Alvio Hybrid Egress</span>
+        </div>
+        <span class="engine-badge" id="recEngineBadge">Pure Rust</span>
+      </div>
+      <div class="hud-mode-row">
+        <label for="recFormatSelect">Format &amp; Engine</label>
+        <select id="recFormatSelect" class="hud-select">
+          <option value="webm" selected>WebM — Pure Rust (Zero FFmpeg)</option>
+          <option value="mp4">MP4 — Isolated FFmpeg</option>
+          <option value="hls">HLS — Live .m3u8</option>
+        </select>
+      </div>
+      <div class="hud-mode-row">
+        <label for="recLayoutSelect">Mode Layout</label>
+        <select id="recLayoutSelect" class="hud-select">
+          <option value="single" selected>Single Stream</option>
+          <option value="grid">Grid (2x2 Multi-Peer)</option>
+          <option value="speaker">Speaker Spotlight</option>
+        </select>
+      </div>
+      <div class="fx-row">
+        <button type="button" class="fx-chip hand-btn" id="recordActionBtn">Mulai Rekam</button>
+      </div>
+    </div>
+
+    <!-- HOST, LOBBY & BREAKOUT ROOMS POPOVER -->
+    <div class="studio-popover host-popover glass-panel hidden" id="hostPopover">
+      <div class="hud-header">
+        <div class="hud-title">
+          <span class="hud-dot"></span>
+          <span>Host, Lobby &amp; Breakout</span>
+        </div>
+        <span class="engine-badge" id="hostRoleBadge">Participant</span>
+      </div>
+
+      <div class="fx-row">
+        <label class="toggle-row" for="hostLockToggle">
+          <span>Kunci Ruangan (Lock Room)</span>
+          <input type="checkbox" id="hostLockToggle">
+        </label>
+      </div>
+      <div class="fx-row">
+        <label class="toggle-row" for="hostLobbyToggle">
+          <span>Ruang Tunggu (Waiting Lobby)</span>
+          <input type="checkbox" id="hostLobbyToggle">
+        </label>
+      </div>
+
+      <div class="host-section">
+        <div class="host-section-title">Peserta Menunggu Lobby</div>
+        <div class="lobby-list" id="lobbyWaitingList">
+          <div class="host-empty">Tidak ada peserta menunggu.</div>
+        </div>
+      </div>
+
+      <div class="host-section">
+        <div class="host-section-title">Breakout Rooms</div>
+        <div class="host-input-row">
+          <input type="text" id="breakoutNamesInput" placeholder="Tim A, Tim B, Tim C">
+          <button type="button" class="fx-chip" id="createBreakoutBtn">Buat</button>
+        </div>
+        <div class="breakout-list" id="breakoutList">
+          <div class="host-empty">Belum ada breakout room aktif.</div>
+        </div>
+        <div class="host-input-row">
+          <input type="text" id="breakoutBroadcastInput" placeholder="Pengumuman ke semua room...">
+          <button type="button" class="fx-chip" id="broadcastBreakoutBtn">Kirim</button>
+        </div>
+        <button type="button" class="fx-chip host-danger-btn" id="closeBreakoutsBtn">Tutup Semua Breakout</button>
+      </div>
+    </div>
+
+    <!-- COLLABORATIVE WHITEBOARD MODAL -->
+    <div class="whiteboard-modal hidden" id="whiteboardModal" role="dialog" aria-modal="true" aria-label="Papan Tulis Kolaboratif">
+      <div class="whiteboard-dialog glass-panel">
+        <div class="hud-header wb-header">
+          <div class="hud-title">
+            <span class="hud-dot"></span>
+            <span>Papan Tulis Kolaboratif</span>
+          </div>
+          <div class="wb-header-actions">
+            <span class="engine-badge" id="wbStatusBadge">Siap Sinkron</span>
+            <button type="button" class="btn-icon-xs" id="closeWhiteboardBtn" title="Tutup Papan Tulis">&times;</button>
+          </div>
+        </div>
+
+        <div class="wb-toolbar">
+          <div class="wb-tool-group" id="wbToolGroup">
+            <button type="button" class="fx-chip active" data-wb-tool="pen">Pen</button>
+            <button type="button" class="fx-chip" data-wb-tool="highlighter">Stabilo</button>
+            <button type="button" class="fx-chip" data-wb-tool="rect">Kotak</button>
+            <button type="button" class="fx-chip" data-wb-tool="circle">Lingkaran</button>
+            <button type="button" class="fx-chip" data-wb-tool="eraser">Hapus</button>
+          </div>
+
+          <div class="wb-color-group" id="wbColorGroup">
+            <button type="button" class="wb-color-swatch active" data-wb-color="#00e5ff" style="background:#00e5ff" title="Cyan"></button>
+            <button type="button" class="wb-color-swatch" data-wb-color="#f8fafc" style="background:#f8fafc" title="Putih"></button>
+            <button type="button" class="wb-color-swatch" data-wb-color="#22c55e" style="background:#22c55e" title="Hijau"></button>
+            <button type="button" class="wb-color-swatch" data-wb-color="#facc15" style="background:#facc15" title="Kuning"></button>
+            <button type="button" class="wb-color-swatch" data-wb-color="#f97316" style="background:#f97316" title="Oranye"></button>
+            <button type="button" class="wb-color-swatch" data-wb-color="#ec4899" style="background:#ec4899" title="Pink"></button>
+          </div>
+
+          <label class="wb-width-control" for="wbWidthRange">
+            <span>Tebal</span>
+            <input type="range" id="wbWidthRange" min="1" max="16" value="3">
+          </label>
+
+          <div class="wb-action-group">
+            <button type="button" class="fx-chip" id="wbUndoBtn">Undo</button>
+            <button type="button" class="fx-chip" id="wbClearBtn">Clear</button>
+            <button type="button" class="fx-chip" id="wbExportPngBtn">Export PNG</button>
+          </div>
+        </div>
+
+        <div class="wb-canvas-wrap">
+          <canvas id="whiteboardCanvas" class="wb-canvas" width="960" height="540"></canvas>
+        </div>
+      </div>
+    </div>
+
     <!-- BOTTOM FLOATING CONTROL DOCK -->
     <footer class="controls-dock">
       <div class="dock-container glass-panel">
@@ -364,6 +494,20 @@
           <span>Rec</span>
         </button>
 
+        <button class="control-btn" id="toggleWhiteboardBtn" title="Papan Tulis Kolaboratif">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/>
+          </svg>
+          <span>Papan</span>
+        </button>
+
+        <button class="control-btn" id="toggleHostBtn" title="Kontrol Host, Lobby &amp; Breakout Rooms">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/>
+          </svg>
+          <span>Host</span>
+        </button>
+
         <button class="control-btn" id="toggleChatBtn" title="Buka Pesan Data Channel">
           <div class="icon-badge-wrapper">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -399,6 +543,19 @@
       <div class="drawer-channel-info">
         <span class="dot-green"></span>
         <span>Kanal Aktif: <code>chat</code> (Reliable Stream)</span>
+      </div>
+      <div class="e2ee-bar">
+        <div class="e2ee-bar-top">
+          <label class="toggle-row e2ee-toggle-label" for="e2eeToggle">
+            <span>Enkripsi E2EE (AES-256-GCM)</span>
+            <input type="checkbox" id="e2eeToggle">
+          </label>
+          <span class="e2ee-badge off" id="e2eeStatusBadge">OFF</span>
+        </div>
+        <div class="e2ee-key-row">
+          <input type="password" id="e2eePassphraseInput" placeholder="Passphrase ruangan E2EE..." autocomplete="off">
+          <button type="button" class="fx-chip" id="e2eeApplyBtn">Set Kunci</button>
+        </div>
       </div>
       <div class="chat-messages" id="chatMessages">
         <div class="chat-msg system">

@@ -1,10 +1,16 @@
 use alvio_core::{AlvioError, AlvioResult, PeerId, RoomId, TrackId};
-use alvio_protocol::{PeerInfo, SignalEnvelope, SignalMessage, TrackInfo};
+use alvio_protocol::{
+    BreakoutRoomInfo, PeerInfo, PeerRole, SignalEnvelope, SignalMessage, TrackInfo, WhiteboardOp,
+};
 use dashmap::DashMap;
+use parking_lot::{Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, info};
+
+const MAX_WHITEBOARD_OPS: usize = 500;
 
 /// Represents an active connected client peer in a Room.
 pub struct PeerSession {
@@ -12,6 +18,7 @@ pub struct PeerSession {
     pub name: String,
     pub metadata: Option<String>,
     pub tx: UnboundedSender<SignalEnvelope>,
+    pub role: RwLock<PeerRole>,
 }
 
 impl PeerSession {
@@ -21,12 +28,31 @@ impl PeerSession {
         metadata: Option<String>,
         tx: UnboundedSender<SignalEnvelope>,
     ) -> Self {
+        Self::with_role(id, name, metadata, tx, PeerRole::Participant)
+    }
+
+    pub fn with_role(
+        id: PeerId,
+        name: String,
+        metadata: Option<String>,
+        tx: UnboundedSender<SignalEnvelope>,
+        role: PeerRole,
+    ) -> Self {
         Self {
             id,
             name,
             metadata,
             tx,
+            role: RwLock::new(role),
         }
+    }
+
+    pub fn role(&self) -> PeerRole {
+        *self.role.read()
+    }
+
+    pub fn set_role(&self, role: PeerRole) {
+        *self.role.write() = role;
     }
 
     /// Sends a signaling message to this peer.
@@ -40,6 +66,7 @@ impl PeerSession {
             id: self.id.clone(),
             name: self.name.clone(),
             metadata: self.metadata.clone(),
+            role: self.role(),
         }
     }
 }
@@ -51,6 +78,12 @@ pub struct RoomSession {
     pub tracks: DashMap<TrackId, TrackInfo>,
     pub max_peers: usize,
     pub created_at: Instant,
+    locked: AtomicBool,
+    lobby_enabled: AtomicBool,
+    pub parent_room_id: RwLock<Option<RoomId>>,
+    pub waiting_peers: DashMap<PeerId, Arc<PeerSession>>,
+    pub breakout_rooms: DashMap<RoomId, String>,
+    whiteboard_ops: Mutex<Vec<WhiteboardOp>>,
 }
 
 impl RoomSession {
@@ -61,7 +94,139 @@ impl RoomSession {
             tracks: DashMap::new(),
             max_peers,
             created_at: Instant::now(),
+            locked: AtomicBool::new(false),
+            lobby_enabled: AtomicBool::new(false),
+            parent_room_id: RwLock::new(None),
+            waiting_peers: DashMap::new(),
+            breakout_rooms: DashMap::new(),
+            whiteboard_ops: Mutex::new(Vec::new()),
         }
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.locked.load(Ordering::Relaxed)
+    }
+
+    pub fn set_locked(&self, locked: bool) {
+        self.locked.store(locked, Ordering::Relaxed);
+    }
+
+    pub fn is_lobby_enabled(&self) -> bool {
+        self.lobby_enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn set_lobby_enabled(&self, enabled: bool) {
+        self.lobby_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn has_host(&self) -> bool {
+        self.peers
+            .iter()
+            .any(|e| e.value().role() == PeerRole::Host)
+    }
+
+    pub fn enqueue_waiting_peer(&self, peer: Arc<PeerSession>) {
+        self.waiting_peers.insert(peer.id.clone(), peer);
+    }
+
+    pub fn take_waiting_peer(&self, peer_id: &PeerId) -> Option<Arc<PeerSession>> {
+        self.waiting_peers.remove(peer_id).map(|(_, p)| p)
+    }
+
+    pub fn remove_waiting_peer(&self, peer_id: &PeerId) -> Option<Arc<PeerSession>> {
+        self.take_waiting_peer(peer_id)
+    }
+
+    pub fn send_to_moderators(&self, msg: SignalMessage) {
+        let envelope = SignalEnvelope::new(msg);
+        for entry in self.peers.iter() {
+            if entry.value().role().can_moderate() {
+                let _ = entry.value().tx.send(envelope.clone());
+            }
+        }
+    }
+
+    pub fn kick_peer(&self, peer_id: &PeerId, reason: &str) -> Option<Arc<PeerSession>> {
+        let peer = self.leave_peer(peer_id, reason)?;
+        peer.send(SignalMessage::PeerKicked {
+            reason: reason.to_string(),
+        });
+        Some(peer)
+    }
+
+    /// Relays an E2EE encrypted envelope untouched to targeted peers or room broadcast.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_encrypted_message(
+        &self,
+        source_peer_id: &PeerId,
+        source_peer_name: &str,
+        destination_peer_ids: &[PeerId],
+        key_id: &str,
+        iv_b64: &str,
+        ciphertext_b64: &str,
+        sender_pub_key_b64: Option<&str>,
+        timestamp_ms: u64,
+    ) {
+        let msg = SignalMessage::EncryptedMessageReceived {
+            source_peer_id: source_peer_id.clone(),
+            source_peer_name: source_peer_name.to_string(),
+            key_id: key_id.to_string(),
+            iv_b64: iv_b64.to_string(),
+            ciphertext_b64: ciphertext_b64.to_string(),
+            sender_pub_key_b64: sender_pub_key_b64.map(str::to_string),
+            timestamp_ms,
+        };
+        let envelope = SignalEnvelope::new(msg);
+        if destination_peer_ids.is_empty() {
+            for entry in self.peers.iter() {
+                if entry.key() != source_peer_id {
+                    let _ = entry.value().tx.send(envelope.clone());
+                }
+            }
+        } else {
+            for dest in destination_peer_ids {
+                if let Some(peer) = self.peers.get(dest) {
+                    let _ = peer.tx.send(envelope.clone());
+                }
+            }
+        }
+    }
+
+    /// Records a collaborative whiteboard operation in room history (capped at 500 ops).
+    ///
+    /// Returns `true` when the operation should be broadcast to peers.
+    pub fn record_whiteboard_op(&self, op: WhiteboardOp) -> bool {
+        match op.kind.as_str() {
+            "cursor" => true,
+            "clear" => {
+                self.whiteboard_ops.lock().clear();
+                true
+            }
+            "undo" => {
+                let mut ops = self.whiteboard_ops.lock();
+                if let Some(pos) = ops
+                    .iter()
+                    .rposition(|existing| existing.peer_id == op.peer_id)
+                {
+                    ops.remove(pos);
+                }
+                true
+            }
+            _ => {
+                let mut ops = self.whiteboard_ops.lock();
+                ops.push(op);
+                if ops.len() > MAX_WHITEBOARD_OPS {
+                    let overflow = ops.len() - MAX_WHITEBOARD_OPS;
+                    ops.drain(0..overflow);
+                }
+                true
+            }
+        }
+    }
+
+    /// Returns a snapshot copy of stored collaborative whiteboard operations.
+    pub fn whiteboard_snapshot(&self) -> Vec<WhiteboardOp> {
+        self.whiteboard_ops.lock().clone()
     }
 
     /// Add a peer to this room.
@@ -210,6 +375,42 @@ impl RoomRegistry {
             .clone()
     }
 
+    /// Gets existing breakout room or creates a new one linked to `parent_id`.
+    pub fn get_or_create_breakout(
+        &self,
+        parent_id: &RoomId,
+        breakout_id: &RoomId,
+        name: &str,
+    ) -> Arc<RoomSession> {
+        let room = self.get_or_create(breakout_id);
+        *room.parent_room_id.write() = Some(parent_id.clone());
+        if let Some(parent) = self.get(parent_id) {
+            parent
+                .breakout_rooms
+                .insert(breakout_id.clone(), name.to_string());
+        }
+        room
+    }
+
+    /// Lists active breakout rooms associated with `parent_room` along with live peer counts.
+    pub fn list_breakout_infos(&self, parent_room: &RoomSession) -> Vec<BreakoutRoomInfo> {
+        let mut out: Vec<BreakoutRoomInfo> = parent_room
+            .breakout_rooms
+            .iter()
+            .map(|entry| {
+                let peer_count = self.get(entry.key()).map_or(0, |room| room.peers.len());
+                BreakoutRoomInfo {
+                    room_id: entry.key().clone(),
+                    name: entry.value().clone(),
+                    parent_room_id: parent_room.id.clone(),
+                    peer_count,
+                }
+            })
+            .collect();
+        out.sort_unstable_by(|a, b| a.room_id.as_str().cmp(b.room_id.as_str()));
+        out
+    }
+
     /// Finds an existing room if active.
     pub fn get(&self, room_id: &RoomId) -> Option<Arc<RoomSession>> {
         self.rooms.get(room_id).map(|r| r.clone())
@@ -219,7 +420,7 @@ impl RoomRegistry {
     pub fn purge_empty_rooms(&self) -> usize {
         let mut purged = 0;
         self.rooms.retain(|id, room| {
-            if room.is_empty() {
+            if room.is_empty() && room.waiting_peers.is_empty() && room.breakout_rooms.is_empty() {
                 debug!(room = %id, "Purging empty in-memory room");
                 purged += 1;
                 false

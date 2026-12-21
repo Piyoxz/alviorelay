@@ -1,5 +1,7 @@
 use alvio_core::{PeerId, RoomId, StreamKind, StreamLayer, TrackId};
-use alvio_egress::{OutputFormat, RecordingConfig, RecordingManager};
+use alvio_egress::{
+    EgressEngine, LiveEgressWorker, OutputFormat, RecordingConfig, RecordingManager,
+};
 use alvio_sfu::{RtpRouter, StreamConsumer, StreamSource};
 use alvio_storage::{LocalStorage, StorageBackend};
 use alvio_webrtc::{AlvioRtpPacket, RtpHeader};
@@ -39,13 +41,7 @@ async fn test_full_egress_recording_pipeline_with_storage() {
     let room_id = RoomId::from("room-presentation-101");
     let dest_filename = "presentation_recording.mp4";
 
-    let config = RecordingConfig {
-        room_id: room_id.clone(),
-        format: OutputFormat::Mp4,
-        destination_path: dest_filename.to_string(),
-        record_audio: true,
-        record_video: true,
-    };
+    let config = RecordingConfig::mp4(room_id.clone(), dest_filename);
 
     // 1. Start Recording session
     let (session_id, tap) = manager.start_recording(config).unwrap();
@@ -113,4 +109,82 @@ async fn test_full_egress_recording_pipeline_with_storage() {
     // Clean up
     storage.delete(dest_filename).await.unwrap();
     assert!(!storage.exists(dest_filename).await.unwrap());
+}
+
+#[tokio::test]
+async fn test_native_webm_zero_ffmpeg_recording_pipeline() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "alvio_native_egress_int_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let storage: Arc<dyn StorageBackend> = Arc::new(LocalStorage::new(&tmp_dir));
+    let manager = RecordingManager::new(Arc::clone(&storage));
+
+    let room_id = RoomId::from("room-pure-rust-webm");
+    let dest = "pure_rust_recording.webm";
+    let config = RecordingConfig::native_webm(room_id.clone(), dest);
+
+    let (session_id, tap) = manager.start_recording(config).unwrap();
+    let rx = manager.take_receiver(&session_id).unwrap();
+    let worker = LiveEgressWorker::spawn(
+        session_id.clone(),
+        OutputFormat::WebM,
+        dest.to_string(),
+        true,
+        true,
+        rx,
+        Arc::clone(&storage),
+    )
+    .unwrap();
+
+    assert_eq!(worker.active_engine(), EgressEngine::NativeWebm);
+    assert!(!worker.is_mock());
+
+    let mut vp8_kf = vec![
+        0x10, 0x30, 0x01, 0x00, 0x9D, 0x01, 0x2A, 0x10, 0x00, 0x10, 0x00,
+    ];
+    vp8_kf.extend(std::iter::repeat(0u8).take(48));
+    tap.push_packet(AlvioRtpPacket {
+        header: RtpHeader {
+            version: 2,
+            has_padding: false,
+            has_extension: false,
+            csrc_count: 0,
+            marker: true,
+            payload_type: 96,
+            sequence_number: 1,
+            timestamp: 0,
+            ssrc: 1001,
+        },
+        payload: Bytes::from(vp8_kf),
+    });
+    tap.push_packet(AlvioRtpPacket {
+        header: RtpHeader {
+            version: 2,
+            has_padding: false,
+            has_extension: false,
+            csrc_count: 0,
+            marker: false,
+            payload_type: 111,
+            sequence_number: 1,
+            timestamp: 960,
+            ssrc: 1002,
+        },
+        payload: Bytes::from_static(&[0xF8, 0xFF, 0xFE]),
+    });
+
+    let _output = manager.stop_recording(&session_id).unwrap();
+    drop(tap);
+    let uploaded_size = worker.finish().await.unwrap().unwrap_or(0);
+    assert!(uploaded_size > 0);
+    assert!(storage.exists(dest).await.unwrap());
+    let stored = storage.get(dest).await.unwrap();
+    assert_eq!(&stored[0..4], &[0x1A, 0x45, 0xDF, 0xA3]);
+    assert!(stored.windows(5).any(|w| w == b"V_VP8"));
+    assert!(stored.windows(6).any(|w| w == b"A_OPUS"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

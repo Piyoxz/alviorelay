@@ -1,7 +1,11 @@
-use alvio_core::{RoomId, StreamKind, StreamLayer};
-use alvio_protocol::{SignalEnvelope, SignalMessage};
-use alvio_signal::{create_signaling_router, RoomRegistry};
+use alvio_core::{AuthConfig, RoomId, StreamKind, StreamLayer};
+use alvio_protocol::{PeerRole, SignalEnvelope, SignalMessage};
+use alvio_signal::{
+    create_signaling_router, create_signaling_router_with_config, AlvioJwtClaims, AuthVerifier,
+    RoomRegistry,
+};
 use futures_util::{SinkExt, StreamExt};
+use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
 
@@ -65,6 +69,17 @@ async fn test_full_signaling_lifecycle() {
         other => panic!("Expected RoomJoined, got {other:?}"),
     }
 
+    // Consume initial room state snapshot broadcast on join.
+    let state1_msg = read1.next().await.unwrap().unwrap();
+    let state1_env = SignalEnvelope::from_json(state1_msg.to_text().unwrap()).unwrap();
+    assert!(matches!(
+        state1_env.body,
+        SignalMessage::RoomStateUpdated {
+            locked: false,
+            lobby_enabled: false
+        }
+    ));
+
     // Connect Client 2 (Bob)
     let (ws_stream2, _) = connect_async(&ws_url)
         .await
@@ -101,6 +116,17 @@ async fn test_full_signaling_lifecycle() {
         }
         other => panic!("Expected RoomJoined for Bob, got {other:?}"),
     }
+
+    // Consume initial room state snapshot for Bob.
+    let bob_state_msg = read2.next().await.unwrap().unwrap();
+    let bob_state_env = SignalEnvelope::from_json(bob_state_msg.to_text().unwrap()).unwrap();
+    assert!(matches!(
+        bob_state_env.body,
+        SignalMessage::RoomStateUpdated {
+            locked: false,
+            lobby_enabled: false
+        }
+    ));
 
     // Client 1 receives PeerJoined notification for Bob
     let peer_joined_msg = read1.next().await.unwrap().unwrap();
@@ -199,6 +225,7 @@ async fn test_live_caption_broadcast_between_peers() {
     .await
     .unwrap();
     let _ = r1.next().await.unwrap().unwrap(); // RoomJoined
+    let _ = r1.next().await.unwrap().unwrap(); // RoomStateUpdated
 
     let (ws2, _) = connect_async(&ws_url).await.unwrap();
     let (mut w2, mut r2) = ws2.split();
@@ -216,6 +243,7 @@ async fn test_live_caption_broadcast_between_peers() {
     .await
     .unwrap();
     let _ = r2.next().await.unwrap().unwrap(); // RoomJoined
+    let _ = r2.next().await.unwrap().unwrap(); // RoomStateUpdated
 
     // Alice sends a live caption segment; Bob receives CaptionReceived.
     w1.send(Message::Text(
@@ -250,5 +278,519 @@ async fn test_live_caption_broadcast_between_peers() {
             assert!(timestamp_ms > 0);
         }
         other => panic!("Expected CaptionReceived on Bob, got {other:?}"),
+    }
+}
+
+async fn connect_ws(
+    url: &str,
+) -> (
+    futures_util::stream::SplitSink<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        Message,
+    >,
+    futures_util::stream::SplitStream<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    >,
+    alvio_core::PeerId,
+) {
+    let (ws, _) = connect_async(url).await.unwrap();
+    let (w, mut r) = ws.split();
+    let ack =
+        SignalEnvelope::from_json(r.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    let peer_id = match ack.body {
+        SignalMessage::Ack { peer_id, .. } => peer_id,
+        other => panic!("Expected Ack, got {other:?}"),
+    };
+    (w, r, peer_id)
+}
+
+async fn send_msg(
+    w: &mut futures_util::stream::SplitSink<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        Message,
+    >,
+    msg: SignalMessage,
+) {
+    w.send(Message::Text(
+        SignalEnvelope::new(msg).to_json().unwrap().into(),
+    ))
+    .await
+    .unwrap();
+}
+
+async fn next_msg(
+    r: &mut futures_util::stream::SplitStream<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    >,
+) -> SignalMessage {
+    let frame = r.next().await.unwrap().unwrap();
+    SignalEnvelope::from_json(frame.to_text().unwrap())
+        .unwrap()
+        .body
+}
+
+async fn next_matching<F>(
+    r: &mut futures_util::stream::SplitStream<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    >,
+    mut pred: F,
+) -> SignalMessage
+where
+    F: FnMut(&SignalMessage) -> bool,
+{
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(3);
+    loop {
+        let msg = tokio::time::timeout_at(deadline, next_msg(r))
+            .await
+            .expect("timed out waiting for expected signaling message");
+        if pred(&msg) {
+            return msg;
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_jwt_auth_lobby_and_host_moderation() {
+    let secret = "e2e-jwt-secret-key-2026";
+    let auth_cfg = AuthConfig {
+        provider: "jwt".to_string(),
+        secret_key: Some(secret.to_string()),
+    };
+    let auth = Arc::new(AuthVerifier::from_config(&auth_cfg).unwrap());
+    let registry = RoomRegistry::new(10);
+    let app = create_signaling_router_with_config(registry, "auth-node".to_string(), None, auth);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let ws_url = format!("ws://{addr}/ws");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+
+    // 1. Unauthenticated join must fail with UNAUTHORIZED.
+    let (mut w_unauth, mut r_unauth, _) = connect_ws(&ws_url).await;
+    send_msg(
+        &mut w_unauth,
+        SignalMessage::Join {
+            room_id: RoomId::from("secure-room"),
+            peer_name: "Intruder".to_string(),
+            metadata: None,
+        },
+    )
+    .await;
+    match next_msg(&mut r_unauth).await {
+        SignalMessage::Error { code, .. } => assert_eq!(code, "UNAUTHORIZED"),
+        other => panic!("Expected UNAUTHORIZED, got {other:?}"),
+    }
+
+    // 2. Host joins with signed JWT and enables Lobby.
+    let host_tok = AuthVerifier::sign_hs256(
+        secret,
+        &AlvioJwtClaims {
+            sub: "u-host".to_string(),
+            name: Some("Host".to_string()),
+            room: Some("secure-room".to_string()),
+            role: PeerRole::Host,
+            exp: now + 3600,
+            nbf: None,
+            iss: None,
+        },
+    )
+    .unwrap();
+    let (mut w_host, mut r_host, host_id) = connect_ws(&format!("{ws_url}?token={host_tok}")).await;
+    send_msg(
+        &mut w_host,
+        SignalMessage::Join {
+            room_id: RoomId::from("secure-room"),
+            peer_name: "Host".to_string(),
+            metadata: None,
+        },
+    )
+    .await;
+    let _ = next_matching(&mut r_host, |m| {
+        matches!(m, SignalMessage::RoomJoined { .. })
+    })
+    .await;
+    send_msg(
+        &mut w_host,
+        SignalMessage::SetLobbyEnabled { enabled: true },
+    )
+    .await;
+    let _ = next_matching(&mut r_host, |m| {
+        matches!(
+            m,
+            SignalMessage::RoomStateUpdated {
+                lobby_enabled: true,
+                ..
+            }
+        )
+    })
+    .await;
+
+    // 3. Participant joins with JWT -> placed in lobby until host approves.
+    let guest_tok = AuthVerifier::sign_hs256(
+        secret,
+        &AlvioJwtClaims {
+            sub: "u-guest".to_string(),
+            name: Some("Guest".to_string()),
+            room: Some("secure-room".to_string()),
+            role: PeerRole::Participant,
+            exp: now + 3600,
+            nbf: None,
+            iss: None,
+        },
+    )
+    .unwrap();
+    let (mut w_guest, mut r_guest, guest_id) =
+        connect_ws(&format!("{ws_url}?token={guest_tok}")).await;
+    send_msg(
+        &mut w_guest,
+        SignalMessage::Join {
+            room_id: RoomId::from("secure-room"),
+            peer_name: "Guest".to_string(),
+            metadata: None,
+        },
+    )
+    .await;
+    let _ = next_matching(&mut r_guest, |m| {
+        matches!(m, SignalMessage::WaitingInLobby { .. })
+    })
+    .await;
+    let _ = next_matching(
+        &mut r_host,
+        |m| matches!(m, SignalMessage::LobbyPeerWaiting { peer } if peer.id == guest_id),
+    )
+    .await;
+
+    send_msg(
+        &mut w_host,
+        SignalMessage::ApproveWaitingPeer {
+            target_peer_id: guest_id.clone(),
+        },
+    )
+    .await;
+    let _ = next_matching(&mut r_guest, |m| {
+        matches!(m, SignalMessage::RoomJoined { .. })
+    })
+    .await;
+
+    // 4. Host locks room, mutes guest, and kicks guest.
+    send_msg(&mut w_host, SignalMessage::SetRoomLock { locked: true }).await;
+    let _ = next_matching(&mut r_guest, |m| {
+        matches!(m, SignalMessage::RoomStateUpdated { locked: true, .. })
+    })
+    .await;
+
+    send_msg(
+        &mut w_host,
+        SignalMessage::MutePeer {
+            target_peer_id: guest_id.clone(),
+            kind: StreamKind::Audio,
+        },
+    )
+    .await;
+    match next_matching(&mut r_guest, |m| {
+        matches!(m, SignalMessage::MuteRequested { .. })
+    })
+    .await
+    {
+        SignalMessage::MuteRequested { by_peer_id, kind } => {
+            assert_eq!(by_peer_id, host_id);
+            assert_eq!(kind, StreamKind::Audio);
+        }
+        other => panic!("Expected MuteRequested, got {other:?}"),
+    }
+
+    send_msg(
+        &mut w_host,
+        SignalMessage::KickPeer {
+            target_peer_id: guest_id,
+            reason: Some("meeting_ended".to_string()),
+        },
+    )
+    .await;
+    match next_matching(&mut r_guest, |m| {
+        matches!(m, SignalMessage::PeerKicked { .. })
+    })
+    .await
+    {
+        SignalMessage::PeerKicked { reason } => assert_eq!(reason, "meeting_ended"),
+        other => panic!("Expected PeerKicked, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn test_breakout_rooms_lifecycle_and_broadcast() {
+    let registry = RoomRegistry::new(10);
+    let app = create_signaling_router(registry, "breakout-node".to_string());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let ws_url = format!("ws://{addr}/ws");
+
+    // In no_auth mode first joiner automatically becomes Host.
+    let (mut w_host, mut r_host, _) = connect_ws(&ws_url).await;
+    send_msg(
+        &mut w_host,
+        SignalMessage::Join {
+            room_id: RoomId::from("main-hall"),
+            peer_name: "Host".to_string(),
+            metadata: None,
+        },
+    )
+    .await;
+    let _ = next_matching(&mut r_host, |m| {
+        matches!(m, SignalMessage::RoomJoined { .. })
+    })
+    .await;
+
+    let (mut w_bob, mut r_bob, bob_id) = connect_ws(&ws_url).await;
+    send_msg(
+        &mut w_bob,
+        SignalMessage::Join {
+            room_id: RoomId::from("main-hall"),
+            peer_name: "Bob".to_string(),
+            metadata: None,
+        },
+    )
+    .await;
+    let _ = next_matching(&mut r_bob, |m| {
+        matches!(m, SignalMessage::RoomJoined { .. })
+    })
+    .await;
+
+    send_msg(
+        &mut w_host,
+        SignalMessage::CreateBreakoutRooms {
+            names: vec!["Kelompok A".to_string(), "Kelompok B".to_string()],
+        },
+    )
+    .await;
+    let bo_id = match next_matching(&mut r_host, |m| {
+        matches!(m, SignalMessage::BreakoutRoomsUpdated { .. })
+    })
+    .await
+    {
+        SignalMessage::BreakoutRoomsUpdated { rooms, .. } => {
+            assert_eq!(rooms.len(), 2);
+            rooms[0].room_id.clone()
+        }
+        other => panic!("Expected BreakoutRoomsUpdated, got {other:?}"),
+    };
+
+    send_msg(
+        &mut w_host,
+        SignalMessage::AssignBreakoutPeer {
+            target_peer_id: bob_id,
+            breakout_room_id: bo_id.clone(),
+        },
+    )
+    .await;
+    match next_matching(&mut r_bob, |m| {
+        matches!(m, SignalMessage::MoveToRoom { .. })
+    })
+    .await
+    {
+        SignalMessage::MoveToRoom {
+            target_room_id,
+            reason,
+            ..
+        } => {
+            assert_eq!(target_room_id, bo_id);
+            assert_eq!(reason, "assigned_breakout");
+        }
+        other => panic!("Expected MoveToRoom, got {other:?}"),
+    }
+
+    // Bob switches to breakout room over the same WebSocket.
+    send_msg(
+        &mut w_bob,
+        SignalMessage::Join {
+            room_id: bo_id,
+            peer_name: "Bob".to_string(),
+            metadata: None,
+        },
+    )
+    .await;
+    let _ = next_matching(&mut r_bob, |m| {
+        matches!(m, SignalMessage::RoomJoined { .. })
+    })
+    .await;
+
+    // Host broadcasts announcement into breakouts.
+    send_msg(
+        &mut w_host,
+        SignalMessage::BroadcastToBreakouts {
+            message: "Sisa waktu 5 menit!".to_string(),
+        },
+    )
+    .await;
+    match next_matching(&mut r_bob, |m| {
+        matches!(m, SignalMessage::BreakoutAnnouncement { .. })
+    })
+    .await
+    {
+        SignalMessage::BreakoutAnnouncement {
+            from_peer_name,
+            message,
+        } => {
+            assert_eq!(from_peer_name, "Host");
+            assert_eq!(message, "Sisa waktu 5 menit!");
+        }
+        other => panic!("Expected BreakoutAnnouncement, got {other:?}"),
+    }
+
+    // Host closes all breakouts -> Bob is recalled to main-hall.
+    send_msg(&mut w_host, SignalMessage::CloseBreakoutRooms).await;
+    match next_matching(&mut r_bob, |m| {
+        matches!(m, SignalMessage::MoveToRoom { .. })
+    })
+    .await
+    {
+        SignalMessage::MoveToRoom {
+            target_room_id,
+            reason,
+            ..
+        } => {
+            assert_eq!(target_room_id.as_str(), "main-hall");
+            assert_eq!(reason, "breakout_closed");
+        }
+        other => panic!("Expected recall MoveToRoom, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn test_e2ee_chat_relay_and_whiteboard_snapshot_sync() {
+    let registry = RoomRegistry::new(10);
+    let app = create_signaling_router(registry, "collab-node".to_string());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let ws_url = format!("ws://{addr}/ws");
+
+    let (mut w_alice, mut r_alice, alice_id) = connect_ws(&ws_url).await;
+    send_msg(
+        &mut w_alice,
+        SignalMessage::Join {
+            room_id: RoomId::from("collab-room"),
+            peer_name: "Alice".to_string(),
+            metadata: None,
+        },
+    )
+    .await;
+    let _ = next_matching(&mut r_alice, |m| {
+        matches!(m, SignalMessage::RoomJoined { .. })
+    })
+    .await;
+
+    let (mut w_bob, mut r_bob, _) = connect_ws(&ws_url).await;
+    send_msg(
+        &mut w_bob,
+        SignalMessage::Join {
+            room_id: RoomId::from("collab-room"),
+            peer_name: "Bob".to_string(),
+            metadata: None,
+        },
+    )
+    .await;
+    let _ = next_matching(&mut r_bob, |m| {
+        matches!(m, SignalMessage::RoomJoined { .. })
+    })
+    .await;
+
+    // 1. Zero-knowledge E2EE message relay preserves ciphertext & IV verbatim.
+    send_msg(
+        &mut w_alice,
+        SignalMessage::EncryptedMessage {
+            destination_peer_ids: vec![],
+            key_id: "abcd1234".to_string(),
+            iv_b64: "MDEyMzQ1Njc4OWFi".to_string(),
+            ciphertext_b64: "Q0lQSEVSVEVYVC1URVNU".to_string(),
+            sender_pub_key_b64: None,
+        },
+    )
+    .await;
+    match next_matching(&mut r_bob, |m| {
+        matches!(m, SignalMessage::EncryptedMessageReceived { .. })
+    })
+    .await
+    {
+        SignalMessage::EncryptedMessageReceived {
+            source_peer_id,
+            key_id,
+            iv_b64,
+            ciphertext_b64,
+            ..
+        } => {
+            assert_eq!(source_peer_id, alice_id);
+            assert_eq!(key_id, "abcd1234");
+            assert_eq!(iv_b64, "MDEyMzQ1Njc4OWFi");
+            assert_eq!(ciphertext_b64, "Q0lQSEVSVEVYVC1URVNU");
+        }
+        other => panic!("Expected EncryptedMessageReceived, got {other:?}"),
+    }
+
+    // 2. Alice draws 2 whiteboard ops; late joiner Charlie receives both via snapshot sync.
+    for i in 1..=2 {
+        send_msg(
+            &mut w_alice,
+            SignalMessage::WhiteboardUpdate {
+                op_id: format!("op-{i}"),
+                kind: "stroke".to_string(),
+                payload: serde_json::json!({"points":[[i, i],[i+10, i+10]]}),
+            },
+        )
+        .await;
+    }
+    let _ = next_matching(
+        &mut r_bob,
+        |m| matches!(m, SignalMessage::WhiteboardEvent { op } if op.id == "op-2"),
+    )
+    .await;
+
+    let (mut w_charlie, mut r_charlie, _) = connect_ws(&ws_url).await;
+    send_msg(
+        &mut w_charlie,
+        SignalMessage::Join {
+            room_id: RoomId::from("collab-room"),
+            peer_name: "Charlie".to_string(),
+            metadata: None,
+        },
+    )
+    .await;
+    let _ = next_matching(&mut r_charlie, |m| {
+        matches!(m, SignalMessage::RoomJoined { .. })
+    })
+    .await;
+    send_msg(&mut w_charlie, SignalMessage::WhiteboardSyncRequest).await;
+    match next_matching(&mut r_charlie, |m| {
+        matches!(m, SignalMessage::WhiteboardSnapshot { .. })
+    })
+    .await
+    {
+        SignalMessage::WhiteboardSnapshot { ops } => {
+            assert_eq!(ops.len(), 2);
+            assert_eq!(ops[0].id, "op-1");
+            assert_eq!(ops[1].id, "op-2");
+        }
+        other => panic!("Expected WhiteboardSnapshot, got {other:?}"),
     }
 }

@@ -1,4 +1,5 @@
-import { AlvioRoomOptions, ConnectionState, DataMessageOptions, EventHandler, PeerInfo, PublishTrackOptions, RecordingStartOptions, StreamLayer, SubscribeOptions, TrackInfo } from './types.js';
+import { WhiteboardOp } from './whiteboard.js';
+import { AlvioRoomOptions, ConnectionState, DataMessageOptions, EventHandler, PeerInfo, PeerRole, PublishTrackOptions, RecordingStartOptions, StreamKind, StreamLayer, SubscribeOptions, TrackInfo } from './types.js';
 export declare class AlvioRoom {
     private signaling;
     private options;
@@ -12,6 +13,9 @@ export declare class AlvioRoom {
     private localTracks;
     private localSenders;
     private listeners;
+    private e2ee;
+    private lastPeerName;
+    private lastMetadata?;
     constructor(options?: AlvioRoomOptions);
     getState(): ConnectionState;
     getSelfPeerId(): string | null;
@@ -28,6 +32,23 @@ export declare class AlvioRoom {
     private setupSignalingListeners;
     connect(url: string, token?: string): Promise<void>;
     join(roomId: string, peerName: string, metadata?: string): Promise<void>;
+    switchRoom(targetRoomId: string): Promise<void>;
+    kickPeer(targetPeerId: string, reason?: string): void;
+    mutePeer(targetPeerId: string, kind?: StreamKind): void;
+    setRoomLock(locked: boolean): void;
+    setLobbyEnabled(enabled: boolean): void;
+    approveWaitingPeer(targetPeerId: string): void;
+    rejectWaitingPeer(targetPeerId: string, reason?: string): void;
+    updatePeerRole(targetPeerId: string, role: PeerRole): void;
+    createBreakoutRooms(names: string[]): void;
+    assignBreakoutPeer(targetPeerId: string, breakoutRoomId: string): void;
+    broadcastToBreakouts(message: string): void;
+    closeBreakoutRooms(): void;
+    enableE2ee(passphrase: string): Promise<string>;
+    sendEncryptedChat(plaintext: string, destinationPeerIds?: string[]): Promise<void>;
+    announceE2eeKey(keyId: string, publicKeyB64: string): void;
+    sendWhiteboardOp(op: Pick<WhiteboardOp, 'id' | 'kind' | 'payload'>): void;
+    requestWhiteboardSync(): void;
     publishTrack(track: MediaStreamTrack, options?: PublishTrackOptions): Promise<void>;
     /**
      * Swaps an active outbound track in-place without SDP renegotiation (ideal for live

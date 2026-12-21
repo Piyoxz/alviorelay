@@ -4,6 +4,7 @@ exports.AlvioRoom = void 0;
 const signaling_js_1 = require("./signaling.js");
 const sdp_js_1 = require("./sdp.js");
 const stats_js_1 = require("./stats.js");
+const e2ee_js_1 = require("./e2ee.js");
 class AlvioRoom {
     signaling;
     options;
@@ -17,6 +18,9 @@ class AlvioRoom {
     localTracks = new Map();
     localSenders = new Map();
     listeners = new Map();
+    e2ee = new e2ee_js_1.AlvioE2eeManager();
+    lastPeerName = 'Participant';
+    lastMetadata;
     constructor(options = {}) {
         this.options = options;
         this.signaling = new signaling_js_1.SignalingClient();
@@ -229,6 +233,66 @@ class AlvioRoom {
         this.signaling.on('caption_received', (payload) => {
             this.emit('captionReceived', payload);
         });
+        this.signaling.on('peer_kicked', (payload) => {
+            this.emit('peerKicked', payload);
+        });
+        this.signaling.on('mute_requested', (payload) => {
+            this.emit('muteRequested', payload);
+        });
+        this.signaling.on('room_state_updated', (payload) => {
+            this.emit('roomStateUpdated', payload);
+        });
+        this.signaling.on('waiting_in_lobby', (payload) => {
+            this.emit('waitingInLobby', payload);
+        });
+        this.signaling.on('lobby_peer_waiting', (payload) => {
+            this.emit('lobbyPeerWaiting', payload);
+        });
+        this.signaling.on('lobby_rejected', (payload) => {
+            this.emit('lobbyRejected', payload);
+        });
+        this.signaling.on('peer_role_updated', (payload) => {
+            if (payload?.peer_id && this.peers.has(payload.peer_id)) {
+                const p = this.peers.get(payload.peer_id);
+                p.role = payload.role;
+            }
+            this.emit('peerRoleUpdated', payload);
+        });
+        this.signaling.on('breakout_rooms_updated', (payload) => {
+            this.emit('breakoutRoomsUpdated', payload);
+        });
+        this.signaling.on('move_to_room', (payload) => {
+            this.emit('moveToRoom', payload);
+        });
+        this.signaling.on('breakout_announcement', (payload) => {
+            this.emit('breakoutAnnouncement', payload);
+        });
+        this.signaling.on('encrypted_message_received', async (payload) => {
+            if (this.e2ee.isEnabled()) {
+                try {
+                    const plaintext = await this.e2ee.decryptText({
+                        keyId: payload.key_id,
+                        ivB64: payload.iv_b64,
+                        ciphertextB64: payload.ciphertext_b64,
+                    });
+                    this.emit('encryptedMessageReceived', { ...payload, plaintext, decrypted: true });
+                    return;
+                }
+                catch {
+                    // Emit raw encrypted envelope if passphrase differs.
+                }
+            }
+            this.emit('encryptedMessageReceived', { ...payload, decrypted: false });
+        });
+        this.signaling.on('e2ee_key_announced', (payload) => {
+            this.emit('e2eeKeyAnnounced', payload);
+        });
+        this.signaling.on('whiteboard_event', (payload) => {
+            this.emit('whiteboardEvent', payload?.op);
+        });
+        this.signaling.on('whiteboard_snapshot', (payload) => {
+            this.emit('whiteboardSnapshot', payload?.ops || []);
+        });
         this.signaling.on('error', (payload) => {
             this.emit('error', payload);
         });
@@ -246,11 +310,84 @@ class AlvioRoom {
         await this.signaling.connect(url, token);
     }
     async join(roomId, peerName, metadata) {
+        this.lastPeerName = peerName;
+        this.lastMetadata = metadata;
         this.signaling.send('join', {
             room_id: roomId,
             peer_name: peerName,
             metadata,
         });
+    }
+    async switchRoom(targetRoomId) {
+        await this.join(targetRoomId, this.lastPeerName, this.lastMetadata);
+    }
+    kickPeer(targetPeerId, reason) {
+        this.signaling.send('kick_peer', { target_peer_id: targetPeerId, reason });
+    }
+    mutePeer(targetPeerId, kind = 'audio') {
+        this.signaling.send('mute_peer', { target_peer_id: targetPeerId, kind });
+    }
+    setRoomLock(locked) {
+        this.signaling.send('set_room_lock', { locked });
+    }
+    setLobbyEnabled(enabled) {
+        this.signaling.send('set_lobby_enabled', { enabled });
+    }
+    approveWaitingPeer(targetPeerId) {
+        this.signaling.send('approve_waiting_peer', { target_peer_id: targetPeerId });
+    }
+    rejectWaitingPeer(targetPeerId, reason) {
+        this.signaling.send('reject_waiting_peer', { target_peer_id: targetPeerId, reason });
+    }
+    updatePeerRole(targetPeerId, role) {
+        this.signaling.send('update_peer_role', { target_peer_id: targetPeerId, role });
+    }
+    createBreakoutRooms(names) {
+        this.signaling.send('create_breakout_rooms', { names });
+    }
+    assignBreakoutPeer(targetPeerId, breakoutRoomId) {
+        this.signaling.send('assign_breakout_peer', {
+            target_peer_id: targetPeerId,
+            breakout_room_id: breakoutRoomId,
+        });
+    }
+    broadcastToBreakouts(message) {
+        this.signaling.send('broadcast_to_breakouts', { message });
+    }
+    closeBreakoutRooms() {
+        this.signaling.send('close_breakout_rooms');
+    }
+    async enableE2ee(passphrase) {
+        const scope = this.roomId || 'default-room';
+        const keyId = await this.e2ee.setRoomPassphrase(scope, passphrase);
+        this.e2ee.attachToPeerConnection(this.pc);
+        return keyId;
+    }
+    async sendEncryptedChat(plaintext, destinationPeerIds = []) {
+        const enc = await this.e2ee.encryptText(plaintext);
+        this.signaling.send('encrypted_message', {
+            destination_peer_ids: destinationPeerIds,
+            key_id: enc.keyId,
+            iv_b64: enc.ivB64,
+            ciphertext_b64: enc.ciphertextB64,
+            sender_pub_key_b64: enc.senderPubKeyB64,
+        });
+    }
+    announceE2eeKey(keyId, publicKeyB64) {
+        this.signaling.send('e2ee_key_announce', {
+            key_id: keyId,
+            public_key_b64: publicKeyB64,
+        });
+    }
+    sendWhiteboardOp(op) {
+        this.signaling.send('whiteboard_update', {
+            op_id: op.id,
+            kind: op.kind,
+            payload: op.payload,
+        });
+    }
+    requestWhiteboardSync() {
+        this.signaling.send('whiteboard_sync_request');
     }
     async publishTrack(track, options) {
         const kind = track.kind === 'video' ? 'video' : 'audio';

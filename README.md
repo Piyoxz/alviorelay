@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/banner-light.svg">
+    <img src="assets/banner-dark.svg" alt="AlvioRelay — Rust-Native WebRTC SFU" width="100%" />
+  </picture>
+</p>
+
 # AlvioRelay
 
 > **High-Performance, Rust-Native, Self-Hosted WebRTC Selective Forwarding Unit (SFU) & Real-Time Media Infrastructure.**
@@ -57,7 +65,7 @@ It is designed as **pure infrastructure**—not a meeting clone or an opinionate
 | **Mandatory Database** | **None (Zero DB)** | Redis required | None | None | None |
 | **Hot Path Memory** | **Zero-Allocation Bytes**| Heap allocation | Raw C buffers | Node buffer bridge| Go GC overhead |
 | **WHIP Ingest (OBS)**| **Native Built-in** | Ingress service | Plugin required | Wrapper required | Custom code |
-| **Egress / Recording**| **Isolated FFmpeg** | Egress service | GStreamer plugin | Custom pipeline | Custom code |
+| **Egress / Recording**| **Hybrid Pure-Rust WebM + FFmpeg Grid/MP4/HLS** | Egress service (Chrome+GStreamer) | GStreamer plugin | Custom pipeline | Custom code |
 | **Prometheus Exporter**| **Built-in `/metrics`**| Built-in | Plugin required | Custom agent | Custom |
 | **Footprint (Single Binary)**| **~25 MB** | ~60 MB | ~40 MB + deps | Node.js + C++ addon| ~30 MB |
 

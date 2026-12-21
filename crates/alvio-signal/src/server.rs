@@ -1,3 +1,4 @@
+use crate::auth::AuthVerifier;
 use crate::bridge::MediaBridge;
 use crate::handler::{ws_upgrade_handler, SignalState};
 use crate::registry::RoomRegistry;
@@ -18,10 +19,25 @@ pub fn create_signaling_router_with_bridge(
     node_id: String,
     media_bridge: Option<Arc<dyn MediaBridge>>,
 ) -> Router {
+    create_signaling_router_with_config(
+        registry,
+        node_id,
+        media_bridge,
+        Arc::new(AuthVerifier::no_auth()),
+    )
+}
+
+pub fn create_signaling_router_with_config(
+    registry: RoomRegistry,
+    node_id: String,
+    media_bridge: Option<Arc<dyn MediaBridge>>,
+    auth: Arc<AuthVerifier>,
+) -> Router {
     let state = SignalState {
         registry,
         node_id,
         media_bridge,
+        auth,
     };
 
     Router::new()

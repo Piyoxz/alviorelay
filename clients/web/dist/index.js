@@ -21,5 +21,7 @@ __exportStar(require("./stats.js"), exports);
 __exportStar(require("./audio.js"), exports);
 __exportStar(require("./video.js"), exports);
 __exportStar(require("./captions.js"), exports);
+__exportStar(require("./e2ee.js"), exports);
+__exportStar(require("./whiteboard.js"), exports);
 __exportStar(require("./room.js"), exports);
 //# sourceMappingURL=index.js.map
