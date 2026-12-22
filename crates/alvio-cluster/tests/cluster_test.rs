@@ -33,7 +33,6 @@ fn test_multi_node_authoritative_routing() {
 
     assert_eq!(registry.node_count(), 3);
 
-    // Verify 20 rooms map deterministically
     for i in 0..20 {
         let room = RoomId::from(format!("meeting-conf-{i}"));
         let pick_first = registry.locate_authoritative_node(&room).unwrap();
@@ -73,16 +72,13 @@ fn test_node_drain_and_failover() {
     let initial_node = registry.locate_authoritative_node(&room).unwrap();
     let initial_id = initial_node.id.clone();
 
-    // Node enters Drain mode (e.g. rolling maintenance)
     initial_node.set_status(NodeStatus::Draining);
     assert!(!initial_node.is_available());
 
-    // Next room lookup must gracefully shift to the remaining active peer node
     let failover_node = registry.locate_authoritative_node(&room).unwrap();
     assert_ne!(failover_node.id, initial_id);
     assert_eq!(failover_node.status(), NodeStatus::Active);
 
-    // If both nodes drain, lookup returns NoHealthyNodes error
     failover_node.set_status(NodeStatus::Draining);
     let err = registry.locate_authoritative_node(&room);
     assert!(err.is_err());

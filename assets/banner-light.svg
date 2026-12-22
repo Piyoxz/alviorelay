@@ -1,11 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-label="AlvioRelay — Rust-Native WebRTC SFU">
   <defs>
-    <!-- 30-degree architectural isometric drafting grid -->
     <pattern id="iso-grid-light" width="96" height="55.43" patternUnits="userSpaceOnUse">
       <path d="M0 27.71 L48 0 L96 27.71 L48 55.43 Z" fill="none" stroke="#1C1917" stroke-width="0.7" stroke-opacity="0.045"/>
     </pattern>
 
-    <!-- Rust-copper 3D hero cube gradients -->
     <linearGradient id="l-top" x1="19" y1="12" x2="109" y2="64" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FFD0A6"/>
       <stop offset="55%" stop-color="#FFA166"/>
@@ -24,7 +22,6 @@
       <rect x="1" y="1" width="1198" height="338" rx="18"/>
     </clipPath>
 
-    <!-- Conduit paths between central SFU cube and 3 satellite peer cubes -->
     <path id="l-out-tl" d="M189,135 L133,119"/>
     <path id="l-in-tl" d="M133,119 L189,135"/>
     <path id="l-out-tr" d="M291,135 L347,119"/>
@@ -83,22 +80,17 @@
     </style>
   </defs>
 
-  <!-- Warm architectural alabaster surface -->
   <rect x="0.5" y="0.5" width="1199" height="339" rx="18" fill="#FCFBF9" stroke="#E7E2DC"/>
 
-  <!-- Subtle architectural isometric drafting grid -->
   <g clip-path="url(#l-clip)">
     <rect x="0" y="0" width="1200" height="340" fill="url(#iso-grid-light)"/>
     <rect x="0" y="0" width="1200" height="340" fill="url(#l-grid-mask)"/>
   </g>
 
-  <!-- Architectural corner alignment ticks -->
   <path d="M22 38 V22 H38 M1162 22 H1178 V38 M22 302 V318 H38 M1162 318 H1178 V302" fill="none" stroke="#D6CFC7" stroke-width="1.2"/>
 
-  <!-- Vertical hairline divider -->
   <line x1="422" y1="62" x2="422" y2="278" stroke="#E7E2DC" stroke-width="1"/>
 
-  <!-- LEFT 3D ISOMETRIC SFU TOPOLOGY SCENE -->
   <g>
     <ellipse class="ring-pulse" cx="240" cy="242" rx="60" ry="18" fill="none" stroke="#D94E1F" stroke-width="1.2"/>
     <ellipse class="shadow-breath" cx="240" cy="242" rx="58" ry="17" fill="#1C1917"/>
@@ -109,7 +101,6 @@
       <use href="#l-out-b"/>
     </g>
 
-    <!-- Animated live RTP packet pulses -->
     <circle r="3" fill="#D94E1F">
       <animateMotion dur="2.1s" begin="0s" repeatCount="indefinite"><mpath href="#l-out-tl"/></animateMotion>
       <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.15;0.85;1" dur="2.1s" begin="0s" repeatCount="indefinite"/>
@@ -137,7 +128,6 @@
       <animate attributeName="opacity" values="0;0.9;0.9;0" keyTimes="0;0.15;0.85;1" dur="2.8s" begin="2.3s" repeatCount="indefinite"/>
     </circle>
 
-    <!-- Satellite peer cube: top-left (114, 108) -->
     <g transform="translate(114, 108)">
       <polygon points="0,-22 19,-11 0,0 -19,-11" fill="#F5F2EE" stroke="#DDD6CE" stroke-width="0.8"/>
       <polygon points="19,-11 19,11 0,22 0,0" fill="#E7E2DC" stroke="#D6CFC7" stroke-width="0.6"/>
@@ -145,7 +135,6 @@
       <circle cx="0" cy="-11" r="2.6" fill="#D94E1F"/>
     </g>
 
-    <!-- Satellite peer cube: top-right (366, 108) -->
     <g transform="translate(366, 108)">
       <polygon points="0,-22 19,-11 0,0 -19,-11" fill="#F5F2EE" stroke="#DDD6CE" stroke-width="0.8"/>
       <polygon points="19,-11 19,11 0,22 0,0" fill="#E7E2DC" stroke="#D6CFC7" stroke-width="0.6"/>
@@ -153,7 +142,6 @@
       <circle cx="0" cy="-11" r="2.6" fill="#D94E1F"/>
     </g>
 
-    <!-- Satellite peer cube: bottom (240, 286) -->
     <g transform="translate(240, 286)">
       <polygon points="0,-22 19,-11 0,0 -19,-11" fill="#F5F2EE" stroke="#DDD6CE" stroke-width="0.8"/>
       <polygon points="19,-11 19,11 0,22 0,0" fill="#E7E2DC" stroke="#D6CFC7" stroke-width="0.6"/>
@@ -161,7 +149,6 @@
       <circle cx="0" cy="-11" r="2.6" fill="#D94E1F"/>
     </g>
 
-    <!-- Central floating 3D isometric Rust-copper hero cube -->
     <g class="hero-float">
       <g transform="translate(168, 92) scale(1.125)">
         <polygon points="64,12 109,38 64,64 19,38" fill="url(#l-top)"/>
@@ -196,7 +183,6 @@
     </g>
   </g>
 
-  <!-- RIGHT EDITORIAL COLUMN -->
   <g>
     <text x="456" y="138" font-family="Inter, Geist, system-ui, -apple-system, Segoe UI, sans-serif" font-size="84" font-weight="800" letter-spacing="-3">
       <tspan fill="#141210">Alvio</tspan><tspan fill="#D94E1F">Relay</tspan>
@@ -206,13 +192,11 @@
       Rust-Native WebRTC SFU &amp; Real-Time Media Engine
     </text>
 
-    <!-- Live telemetry strip -->
     <circle class="live-dot" cx="464" cy="211.5" r="4" fill="#16A34A"/>
     <text x="478" y="216" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="500" letter-spacing="0.6" fill="#44403C">
       1.2 &#181;s FAN-OUT  &#183;  SANS-IO  &#183;  ZERO-DB  &#183;  PURE-RUST WEBM
     </text>
 
-    <!-- Hairline spec pills -->
     <g transform="translate(458, 242)" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="500" letter-spacing="0.7">
       <rect x="0" y="0" width="144" height="34" rx="7" fill="#F5F2EE" stroke="#E7E2DC"/>
       <circle cx="16" cy="17" r="3" fill="#D94E1F"/>

@@ -122,7 +122,7 @@ impl Default for CompressorConfig {
             threshold_dbfs: -16.0,
             ratio: 3.0,
             knee_db: 6.0,
-            limiter_ceiling: 0.891_25, // -1.0 dBFS
+            limiter_ceiling: 0.891_25,
             smoothing: 0.25,
         }
     }
@@ -150,12 +150,17 @@ impl VoiceCompressorLimiter {
         if samples.is_empty() {
             return 0.0;
         }
+        for s in samples.iter_mut() {
+            if !s.is_finite() {
+                *s = 0.0;
+            }
+        }
         let rms = frame_rms(samples);
         let rms_dbfs = linear_to_dbfs(rms);
 
-        // Only engage AGC makeup gain above the silence floor so background hiss isn't boosted.
+        let max_gain = self.config.max_makeup_gain_db.max(-12.0);
         let desired_agc_db = if rms_dbfs > -48.0 {
-            (self.config.target_rms_dbfs - rms_dbfs).clamp(-12.0, self.config.max_makeup_gain_db)
+            (self.config.target_rms_dbfs - rms_dbfs).clamp(-12.0, max_gain)
         } else {
             0.0
         };
@@ -165,7 +170,11 @@ impl VoiceCompressorLimiter {
         let target_gain_db = desired_agc_db - compression_gr_db;
 
         let alpha = self.config.smoothing.clamp(0.05, 1.0);
-        let start_db = self.current_gain_db;
+        let start_db = if self.current_gain_db.is_finite() {
+            self.current_gain_db
+        } else {
+            0.0
+        };
         let end_db = start_db + alpha * (target_gain_db - start_db);
 
         let ceiling = self.config.limiter_ceiling.clamp(0.1, 1.0);

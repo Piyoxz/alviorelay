@@ -1,82 +1,69 @@
-# SCTP Data Channels Integration Guide
+# Data Channels & Real-Time Messaging Guide
 
-AlvioRelay includes full native support for WebRTC Data Channels powered by SCTP (Stream Control Transmission Protocol) encapsulated within DTLS.
-
-Data Channels enable ultra-low latency bidirectional text and binary communication directly alongside audio and video tracks, eliminating the need for a secondary WebSocket connection for room messaging.
+AlvioRelay supports both **signaling-routed room messages** (`data_message` / `data_received`, ready immediately on join) and **WebRTC SCTP DataChannels** inside `alvio-sfu` / `alvio-webrtc` (`Reliable` and `UnreliableLossy` modes).
 
 ---
 
 ## 1. Reliability Modes
 
-AlvioRelay supports both standard WebRTC reliability modes:
-
 | Mode | Behavior | Ideal Use Cases |
 | :--- | :--- | :--- |
-| **`ReliableOrdered`** | Guaranteed packet delivery with automatic retransmissions and in-order processing. | Chat messages, hand raises, whiteboard drawing commands, poll voting, room state sync. |
-| **`UnreliableLossy`** | Drops lost packets without retransmissions or head-of-line blocking. Lowest possible latency. | Shared mouse cursor positions, spatial audio 3D coordinates, telemetry, game controller state. |
+| `reliable: true` | In-order guaranteed delivery | Chat messages, raise hand, poll notifications, reactions, control events |
+| `reliable: false` | Lowest latency, loss-tolerant | Rapid cursor telemetry, ephemeral laser pointer coordinates |
 
 ---
 
-## 2. Using Data Channels with `@alviorelay/client`
+## 2. Using `AlvioRoom.sendData` (`@alviorelay/client`)
 
-### 2.1 Sending Room Chat (Reliable Ordered)
 ```typescript
-import { AlvioRoom } from "@alviorelay/client";
+import { AlvioRoom } from '@alviorelay/client';
 
-const room = new AlvioRoom({
-  serverUrl: "wss://relay.example.com",
-  roomId: "engineering-sync",
-  peerId: "user-101",
-  displayName: "Alex"
+const room = new AlvioRoom();
+
+room.on('connected', () => {
+  void room.join('engineering-sync', 'Alex');
 });
 
-await room.connect();
+room.on('dataReceived', ({ sourcePeerId, payload }) => {
+  console.log(`From ${sourcePeerId}:`, payload);
+});
 
-// Send a broadcast message to all participants in the room
-room.sendData(
-  JSON.stringify({
-    action: "chat_message",
-    sender: "Alex",
-    text: "Hello everyone! The deployment was successful.",
-    timestamp: Date.now()
-  }),
-  { reliable: true }
-);
-```
+await room.connect('ws://localhost:7880/ws');
 
-### 2.2 Sending Real-time Cursor Coordinates (Unreliable Lossy)
-```typescript
-// Transmit mouse cursor coordinates at 60 FPS without buffering
-window.addEventListener("pointermove", (event) => {
-  const payload = new Float32Array([
-    event.clientX / window.innerWidth,
-    event.clientY / window.innerHeight
-  ]);
+// Broadcast reliable chat message
+await room.sendData(JSON.stringify({ text: 'Hello everyone!' }), {
+  reliable: true,
+});
 
-  // Unreliable lossy transmission: if a packet drops, next frame supersedes it
-  room.sendData(payload.buffer, { reliable: false });
+// Unicast to specific peer IDs
+await room.sendData('Private ping', {
+  destinationPeerIds: ['peer-bob'],
+  reliable: true,
+});
+
+// Lossy high-frequency event
+await room.sendData(JSON.stringify({ x: 0.42, y: 0.71 }), {
+  reliable: false,
 });
 ```
 
-### 2.3 Listening for Incoming Data Messages
+---
+
+## 3. Zero-Knowledge Encrypted Chat (E2EE)
+
+For messages the server cannot read, use AES-256-GCM WebCrypto E2EE built into `@alviorelay/client`:
+
 ```typescript
-room.on("dataReceived", ({ senderPeerId, data }) => {
-  if (typeof data === "string") {
-    const message = JSON.parse(data);
-    console.log(`[Chat] ${senderPeerId}: ${message.text}`);
-  } else {
-    // Binary payload (Float32Array)
-    const coordinates = new Float32Array(data);
-    updateRemoteCursor(senderPeerId, coordinates[0], coordinates[1]);
+const keyId = await room.enableE2ee('shared-room-passphrase');
+console.log('E2EE active, keyId:', keyId);
+
+room.on('encryptedMessageReceived', ({ source_peer_name, plaintext, decrypted }) => {
+  if (decrypted) {
+    console.log(`[E2EE] ${source_peer_name}: ${plaintext}`);
   }
 });
+
+await room.sendEncryptedChat('Top secret meeting note');
 ```
 
----
-
-## 3. Server Architecture & SFU Routing Hot-Path
-
-In AlvioRelay, data channel messages bypass heavy JSON re-serialization whenever possible:
-- Inbound SCTP datagrams are intercepted in `crates/alvio-sfu/src/router.rs`.
-- Unicast or broadcast fan-out occurs entirely in-memory using zero-copy `bytes::Bytes`.
-- Criterion benchmarks confirm throughput exceeding **1,000,000 messages/second** with under 1.5 microseconds latency per 100-peer fanout.
+`enableE2ee` derives a room-scoped key via PBKDF2-SHA256 (100,000 iterations) and also attaches SFrame-style media frame encryption when `createEncodedStreams()` is supported by the browser. Calling `leave()` / `disconnect()` / `switchRoom()` clears the active key and restores frame passthrough automatically.

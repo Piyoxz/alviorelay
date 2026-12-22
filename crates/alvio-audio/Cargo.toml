@@ -1,7 +1,7 @@
 [package]
 name = "alvio-audio"
 description = "Pure-Rust studio voice DSP and RNNoise neural denoising engine for AlvioRelay WebRTC"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version = "1.80"
 authors.workspace = true

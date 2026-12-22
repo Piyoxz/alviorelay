@@ -18,14 +18,14 @@ pub fn init_telemetry(default_level: &str) -> AlvioResult<()> {
         ))
     });
 
-    fmt()
+    let _ = fmt()
         .with_env_filter(filter)
         .with_target(true)
         .with_thread_ids(false)
         .with_file(false)
         .with_line_number(false)
         .compact()
-        .init();
+        .try_init();
 
     init_server_start_time();
 

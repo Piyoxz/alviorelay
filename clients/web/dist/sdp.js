@@ -2,9 +2,6 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.optimizeOpusSdp = optimizeOpusSdp;
 exports.buildSimulcastEncodings = buildSimulcastEncodings;
-/**
- * Tunes Opus `a=fmtp` parameters in an SDP offer/answer for low-latency, loss-resilient voice.
- */
 function optimizeOpusSdp(sdp, options = {}) {
     const { fec = true, dtx = true, stereo = false, maxAverageBitrate = 64000, minPtimeMs = 10, } = options;
     const lineEnding = sdp.includes('\r\n') ? '\r\n' : '\n';
@@ -71,14 +68,10 @@ function optimizeOpusSdp(sdp, options = {}) {
     }
     return lines.join(lineEnding);
 }
-/**
- * Returns standard 3-tier simulcast encodings (`q`, `h`, `f`) or a single full-quality encoding.
- */
 function buildSimulcastEncodings(enabled) {
     if (!enabled) {
         return [
             {
-                rid: 'f',
                 active: true,
                 maxBitrate: 1_500_000,
                 scaleResolutionDownBy: 1,

@@ -57,7 +57,7 @@ pub struct BweState {
 }
 
 impl BweController {
-    pub const DEFAULT_INITIAL_BITRATE: u64 = 1_500_000; // 1.5 Mbps
+    pub const DEFAULT_INITIAL_BITRATE: u64 = 1_500_000;
 
     pub fn new(initial_bitrate_bps: u64) -> Self {
         Self {
@@ -121,7 +121,6 @@ impl BweController {
         let mut adaptive = self.adaptive.write();
         let current = adaptive.current_layer;
 
-        // Immediate downgrade on severe packet loss or RTT spike.
         if state.loss_ratio >= config.downgrade_loss_threshold
             || state.rtt_ms >= config.downgrade_rtt_ms
         {
@@ -184,14 +183,11 @@ mod tests {
     fn test_bwe_recommend_layer() {
         let bwe = BweController::new(2_000_000);
 
-        // At 2 Mbps, with thresholds (300k, 1M), should recommend High
         assert_eq!(bwe.recommend_layer(300_000, 1_000_000), StreamLayer::High);
 
-        // Degrade bandwidth to 800 kbps -> Medium
         bwe.update_estimate(800_000, 0.02, 50);
         assert_eq!(bwe.recommend_layer(300_000, 1_000_000), StreamLayer::Medium);
 
-        // Degrade bandwidth to 200 kbps -> Low
         bwe.update_estimate(200_000, 0.15, 120);
         assert_eq!(bwe.recommend_layer(300_000, 1_000_000), StreamLayer::Low);
     }
@@ -204,11 +200,9 @@ mod tests {
 
         assert_eq!(bwe.recommend_layer_adaptive(&cfg, t0), StreamLayer::High);
 
-        // Immediate downgrade on loss spike even if bitrate looks high.
         bwe.update_estimate(2_000_000, 0.08, 40);
         assert_eq!(bwe.recommend_layer_adaptive(&cfg, t0), StreamLayer::Medium);
 
-        // Recovering just above 1 Mbps is held back by cooldown and hysteresis (needs >= 1.25 Mbps).
         bwe.update_estimate(1_100_000, 0.0, 30);
         assert_eq!(
             bwe.recommend_layer_adaptive(&cfg, t0 + Duration::from_secs(1)),
@@ -219,14 +213,12 @@ mod tests {
             StreamLayer::Medium
         );
 
-        // Above hysteresis threshold after cooldown -> upgrades cleanly to High.
         bwe.update_estimate(1_300_000, 0.0, 30);
         assert_eq!(
             bwe.recommend_layer_adaptive(&cfg, t0 + Duration::from_secs(4)),
             StreamLayer::High
         );
 
-        // Immediate downgrade on RTT spike.
         bwe.update_estimate(2_000_000, 0.0, 400);
         assert_eq!(
             bwe.recommend_layer_adaptive(&cfg, t0 + Duration::from_secs(5)),

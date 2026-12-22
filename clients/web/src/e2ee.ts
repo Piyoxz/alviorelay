@@ -44,12 +44,6 @@ function buildSframeIv(kid: number, counter: number): ArrayBuffer {
   return iv.buffer;
 }
 
-/**
- * Zero-knowledge End-to-End Encryption manager using native WebCrypto (AES-256-GCM + ECDH P-256).
- *
- * Covers both encrypted chat payloads and SFrame-style WebRTC encoded media frame protection
- * (`[1B kid][4B BE counter][AES-256-GCM ciphertext+tag]` with the 5-byte header authenticated as AAD).
- */
 export class AlvioE2eeManager {
   private roomKey: CryptoKey | null = null;
   private keyId = '';
@@ -71,9 +65,6 @@ export class AlvioE2eeManager {
     this.frameCounter = 0;
   }
 
-  /**
-   * Derives a room-scoped AES-256-GCM key using PBKDF2-SHA256 (100,000 iterations).
-   */
   public async setRoomPassphrase(roomId: string, passphrase: string): Promise<string> {
     const subtle = getSubtle();
     const enc = new TextEncoder();
@@ -110,9 +101,6 @@ export class AlvioE2eeManager {
     return this.keyId;
   }
 
-  /**
-   * Generates an ephemeral ECDH P-256 keypair and returns its base64-encoded SPKI public key.
-   */
   public async generateIdentityKeyPair(): Promise<{ publicKeyB64: string }> {
     const subtle = getSubtle();
     const kp = await subtle.generateKey(
@@ -125,9 +113,6 @@ export class AlvioE2eeManager {
     return { publicKeyB64: bytesToBase64(new Uint8Array(spki)) };
   }
 
-  /**
-   * Derives a pairwise AES-256-GCM shared key from a remote peer's base64 SPKI ECDH public key.
-   */
   public async deriveSharedKey(remotePubKeyB64: string): Promise<CryptoKey> {
     if (!this.identityKeyPair) {
       await this.generateIdentityKeyPair();
@@ -180,10 +165,6 @@ export class AlvioE2eeManager {
     return new TextDecoder().decode(plain);
   }
 
-  /**
-   * Encrypts an encoded RTP media frame in SFrame-style layout:
-   * `[1B kid][4B BE counter][AES-256-GCM ciphertext+tag]` with the 5-byte header as AAD.
-   */
   public async encryptMediaFrame(
     frame: Uint8Array,
     counter?: number,
@@ -214,9 +195,6 @@ export class AlvioE2eeManager {
     return out;
   }
 
-  /**
-   * Decrypts an SFrame-style encrypted RTP media frame and verifies header integrity (AAD).
-   */
   public async decryptMediaFrame(encrypted: Uint8Array): Promise<Uint8Array> {
     if (!this.roomKey) {
       throw new Error('E2EE room key is not initialized');
@@ -242,10 +220,6 @@ export class AlvioE2eeManager {
     return new Uint8Array(decrypted);
   }
 
-  /**
-   * Hooks WebRTC Insertable Streams (`createEncodedStreams`) on senders/receivers when
-   * supported by the browser so media frames leave the device already SFrame-encrypted.
-   */
   public attachToPeerConnection(pc: RTCPeerConnection | null): boolean {
     if (!pc || !this.roomKey) return false;
     let attached = false;
@@ -257,13 +231,16 @@ export class AlvioE2eeManager {
           const { readable, writable } = anySender.createEncodedStreams();
           const transform = new TransformStream({
             transform: async (chunk: any, controller: any) => {
+              if (!this.roomKey) {
+                controller.enqueue(chunk);
+                return;
+              }
               try {
                 const raw = new Uint8Array(chunk.data);
                 const enc = await this.encryptMediaFrame(raw);
                 chunk.data = toArrayBuffer(enc);
                 controller.enqueue(chunk);
               } catch {
-                // Drop frame cleanly if key rotates mid-flight.
               }
             },
           });
@@ -271,7 +248,6 @@ export class AlvioE2eeManager {
           anySender.__alvioE2eeAttached = true;
           attached = true;
         } catch {
-          // Browser may require encodedInsertableStreams: true on RTCPeerConnection.
         }
       }
     }
@@ -286,13 +262,16 @@ export class AlvioE2eeManager {
           const { readable, writable } = anyReceiver.createEncodedStreams();
           const transform = new TransformStream({
             transform: async (chunk: any, controller: any) => {
+              if (!this.roomKey) {
+                controller.enqueue(chunk);
+                return;
+              }
               try {
                 const enc = new Uint8Array(chunk.data);
                 const plain = await this.decryptMediaFrame(enc);
                 chunk.data = toArrayBuffer(plain);
                 controller.enqueue(chunk);
               } catch {
-                // Ignore un-decryptable frames from mismatched keys.
               }
             },
           });
@@ -300,7 +279,6 @@ export class AlvioE2eeManager {
           anyReceiver.__alvioE2eeAttached = true;
           attached = true;
         } catch {
-          // Ignore unsupported stream hook.
         }
       }
     }

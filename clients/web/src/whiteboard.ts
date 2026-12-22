@@ -20,10 +20,6 @@ export interface WhiteboardControllerOptions {
   maxHistory?: number;
 }
 
-/**
- * Pure operation-based Collaborative Whiteboard engine supporting strokes, shapes,
- * highlighter, eraser, undo, clear, snapshot sync, and PNG export.
- */
 export class AlvioWhiteboardController {
   private maxHistory: number;
   private ops: WhiteboardOp[] = [];
@@ -35,6 +31,8 @@ export class AlvioWhiteboardController {
   private drawing = false;
   private activePoints: Array<[number, number]> = [];
   private startPoint: [number, number] | null = null;
+  private laserPoint: { x: number; y: number; color: string } | null = null;
+  private laserTimer: ReturnType<typeof setTimeout> | null = null;
   private cleanupListeners: (() => void) | null = null;
   private opSeq = 0;
 
@@ -60,7 +58,21 @@ export class AlvioWhiteboardController {
 
   public applyOp(op: WhiteboardOp): void {
     if (!op) return;
-    if (op.kind === 'cursor' || op.kind === 'laser') {
+    if (op.kind === 'cursor') {
+      return;
+    }
+    if (op.kind === 'laser') {
+      const p = op.payload || {};
+      if (typeof p.x === 'number' && typeof p.y === 'number') {
+        this.laserPoint = { x: p.x, y: p.y, color: p.color || '#ff1744' };
+        if (this.laserTimer) clearTimeout(this.laserTimer);
+        this.laserTimer = setTimeout(() => {
+          this.laserPoint = null;
+          this.laserTimer = null;
+          this.redraw();
+        }, 1200);
+        this.redraw();
+      }
       return;
     }
     if (op.kind === 'clear') {
@@ -123,6 +135,10 @@ export class AlvioWhiteboardController {
   }
 
   public detachCanvas(): void {
+    if (this.laserTimer) {
+      clearTimeout(this.laserTimer);
+      this.laserTimer = null;
+    }
     if (this.cleanupListeners) {
       this.cleanupListeners();
       this.cleanupListeners = null;
@@ -152,24 +168,81 @@ export class AlvioWhiteboardController {
     };
 
     const onDown = (evt: PointerEvent) => {
+      evt.preventDefault();
+      canvas.setPointerCapture?.(evt.pointerId);
       const pos = getPos(evt);
+      if (this.tool === 'text') {
+        const value = typeof window !== 'undefined' && typeof window.prompt === 'function'
+          ? window.prompt('Masukkan teks papan tulis:')
+          : null;
+        if (value && value.trim()) {
+          const op: WhiteboardOp = {
+            id: `wb_${Date.now()}_${++this.opSeq}`,
+            peer_id: peerId,
+            kind: 'text',
+            payload: {
+              text: value.trim().slice(0, 200),
+              x: pos[0],
+              y: pos[1],
+              color: this.color,
+              width: this.width,
+            },
+            timestamp_ms: Date.now(),
+          };
+          this.applyOp(op);
+          onLocalOp(op);
+        }
+        return;
+      }
+      if (this.tool === 'laser') {
+        const op: WhiteboardOp = {
+          id: `wb_${Date.now()}_${++this.opSeq}`,
+          peer_id: peerId,
+          kind: 'laser',
+          payload: { x: pos[0], y: pos[1], color: this.color },
+          timestamp_ms: Date.now(),
+        };
+        this.applyOp(op);
+        onLocalOp(op);
+        return;
+      }
       this.drawing = true;
       this.startPoint = pos;
       this.activePoints = [pos];
     };
 
     const onMove = (evt: PointerEvent) => {
-      if (!this.drawing) return;
       const pos = getPos(evt);
-      this.activePoints.push(pos);
+      if (this.tool === 'laser' && (evt.buttons & 1)) {
+        const op: WhiteboardOp = {
+          id: `wb_${Date.now()}_${++this.opSeq}`,
+          peer_id: peerId,
+          kind: 'laser',
+          payload: { x: pos[0], y: pos[1], color: this.color },
+          timestamp_ms: Date.now(),
+        };
+        this.applyOp(op);
+        onLocalOp(op);
+        return;
+      }
+      if (!this.drawing) return;
+      evt.preventDefault();
       if (this.tool === 'pen' || this.tool === 'highlighter' || this.tool === 'eraser') {
+        this.activePoints.push(pos);
         this.redraw();
         this.drawPreviewStroke();
+      } else if (this.tool === 'line' || this.tool === 'rect' || this.tool === 'circle') {
+        this.redraw();
+        this.drawPreviewShape(this.tool, this.startPoint, pos);
       }
     };
 
     const onUp = (evt: PointerEvent) => {
       if (!this.drawing || !this.startPoint) return;
+      try {
+        canvas.releasePointerCapture?.(evt.pointerId);
+      } catch {
+      }
       const end = getPos(evt);
       this.drawing = false;
 
@@ -181,27 +254,31 @@ export class AlvioWhiteboardController {
       };
 
       if (this.tool === 'pen' || this.tool === 'highlighter' || this.tool === 'eraser') {
-        op = {
-          ...base,
-          kind: 'stroke',
-          payload: {
-            color: this.tool === 'eraser' ? '#0b1120' : this.color,
-            width: this.tool === 'highlighter' ? this.width * 3 : this.tool === 'eraser' ? this.width * 4 : this.width,
-            alpha: this.tool === 'highlighter' ? 0.35 : 1,
-            points: this.activePoints.slice(),
-          },
-        };
+        if (this.activePoints.length >= 2) {
+          op = {
+            ...base,
+            kind: 'stroke',
+            payload: {
+              color: this.tool === 'eraser' ? '#0b1120' : this.color,
+              width: this.tool === 'highlighter' ? this.width * 3 : this.tool === 'eraser' ? this.width * 4 : this.width,
+              alpha: this.tool === 'highlighter' ? 0.35 : 1,
+              points: this.activePoints.slice(),
+            },
+          };
+        }
       } else if (this.tool === 'line' || this.tool === 'rect' || this.tool === 'circle') {
-        op = {
-          ...base,
-          kind: this.tool,
-          payload: {
-            color: this.color,
-            width: this.width,
-            from: this.startPoint,
-            to: end,
-          },
-        };
+        if (this.startPoint[0] !== end[0] || this.startPoint[1] !== end[1]) {
+          op = {
+            ...base,
+            kind: this.tool,
+            payload: {
+              color: this.color,
+              width: this.width,
+              from: this.startPoint,
+              to: end,
+            },
+          };
+        }
       }
 
       this.activePoints = [];
@@ -209,18 +286,48 @@ export class AlvioWhiteboardController {
       if (op) {
         this.applyOp(op);
         onLocalOp(op);
+      } else {
+        this.redraw();
       }
     };
 
     canvas.addEventListener('pointerdown', onDown);
     canvas.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
 
     this.cleanupListeners = () => {
       canvas.removeEventListener('pointerdown', onDown);
       canvas.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
+  }
+
+  private drawPreviewShape(
+    kind: 'line' | 'rect' | 'circle',
+    from: [number, number] | null,
+    to: [number, number],
+  ): void {
+    if (!this.ctx || !from) return;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.strokeStyle = this.color;
+    ctx.lineWidth = this.width;
+    if (kind === 'line') {
+      ctx.beginPath();
+      ctx.moveTo(from[0], from[1]);
+      ctx.lineTo(to[0], to[1]);
+      ctx.stroke();
+    } else if (kind === 'rect') {
+      ctx.strokeRect(from[0], from[1], to[0] - from[0], to[1] - from[1]);
+    } else if (kind === 'circle') {
+      const r = Math.hypot(to[0] - from[0], to[1] - from[1]);
+      ctx.beginPath();
+      ctx.arc(from[0], from[1], r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   private drawPreviewStroke(): void {
@@ -296,6 +403,18 @@ export class AlvioWhiteboardController {
         ctx.fillText(String(p.text), p.x || 20, p.y || 40);
         ctx.restore();
       }
+    }
+
+    if (this.laserPoint) {
+      ctx.save();
+      ctx.fillStyle = this.laserPoint.color;
+      ctx.beginPath();
+      ctx.arc(this.laserPoint.x, this.laserPoint.y, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
     }
   }
 

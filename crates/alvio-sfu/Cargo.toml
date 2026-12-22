@@ -1,7 +1,7 @@
 [package]
 name = "alvio-sfu"
 description = "Anti-lag Selective Forwarding Unit (SFU) with zero-alloc RTP routing, Dynacast, Active Speaker detection, adaptive simulcast, NACK, and MOS quality metrics"
-version = "0.2.0"
+version.workspace = true
 edition.workspace = true
 rust-version = "1.80"
 authors.workspace = true
@@ -22,6 +22,7 @@ parking_lot = { workspace = true }
 serde = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
 criterion = "0.5"

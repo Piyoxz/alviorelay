@@ -14,10 +14,6 @@ export interface AudioProcessorOptions {
     gateThresholdDb?: number;
     onMetrics?: (metrics: AudioMeterSnapshot) => void;
 }
-/**
- * Browser-side 48 kHz Studio Voice DSP chain with optional RNNoise WASM AudioWorklet
- * and zero-CDN inline AudioWorklet fallback.
- */
 export declare class AlvioAudioProcessor {
     private ctx;
     private source;
@@ -33,6 +29,7 @@ export declare class AlvioAudioProcessor {
     private engine;
     private options;
     private workletBlobUrl;
+    private startToken;
     constructor(options?: AudioProcessorOptions);
     getEngineName(): AudioEngineName;
     getProcessedTrack(): MediaStreamTrack | null;

@@ -1,6 +1,6 @@
 [package]
 name = "alvio-ingress"
-description = "WHIP (WebRTC-HTTP Ingestion Protocol) HTTP endpoint implementation for AlvioRelay WebRTC SFU"
+description = "IETF WHIP ingest and WHEP playback HTTP endpoint implementation for AlvioRelay WebRTC SFU"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true

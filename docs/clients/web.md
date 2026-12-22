@@ -1,174 +1,178 @@
-# Panduan Integrasi Client SDK (Web) — `@alviorelay/client`
+# Web Client SDK Guide — `@alviorelay/client` (`0.4.0`)
 
-Dokumentasi resmi integrasi client web AlvioRelay untuk browser modern (Chrome, Edge, Firefox, Safari) menggunakan TypeScript / JavaScript.
+Official TypeScript & JavaScript SDK for modern browsers (Chrome, Edge, Firefox, Safari).
 
 ---
 
-## 1. Instalasi
-
-Gunakan npm, pnpm, atau yarn untuk menginstal SDK:
+## 1. Build & Install (Local Workspace)
 
 ```bash
-npm install @alviorelay/client
-# atau
-yarn add @alviorelay/client
-# atau
-pnpm add @alviorelay/client
+cd clients/web
+npm install
+npm run build
+npm test
 ```
+
+*(Once published to npm, install with `npm install @alviorelay/client`.)*
 
 ---
 
-## 2. Inisialisasi & Koneksi Ruangan
-
-Berikut adalah pola standar untuk mengkoneksikan client web ke server signaling AlvioRelay:
+## 2. Connect, Join & Subscribe
 
 ```typescript
-import { AlvioRoom, StreamLayer } from '@alviorelay/client';
+import { AlvioRoom } from '@alviorelay/client';
 
-// 1. Instansiasi objek AlvioRoom
-const room = new AlvioRoom();
+const room = new AlvioRoom({
+  iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+  opusFec: true,
+  opusDtx: true,
+  statsIntervalMs: 2000,
+});
 
-// 2. Daftarkan event listener
 room.on('connected', ({ peerId, nodeId }) => {
-  console.log(`Terhubung ke AlvioRelay node ${nodeId} dengan Peer ID: ${peerId}`);
-  // Langsung gabung ke ruangan yang diinginkan
-  room.join('ruang-rapat-utama', 'Budi Pratama');
+  console.log(`Connected to ${nodeId} as ${peerId}`);
+  void room.join('ruang-rapat-utama', 'Budi Pratama');
 });
 
 room.on('roomJoined', ({ roomId, peers, tracks }) => {
-  console.log(`Berhasil bergabung ke ruangan ${roomId}`);
-  console.log(`Daftar peserta yang sudah ada:`, peers);
-  console.log(`Daftar track aktif:`, tracks);
-});
-
-room.on('peerJoined', (peer) => {
-  console.log(`Peserta baru bergabung: ${peer.name} (${peer.id})`);
-});
-
-room.on('peerLeft', ({ peerId, reason }) => {
-  console.log(`Peserta keluar: ${peerId}, alasan: ${reason}`);
+  console.log('Joined', roomId, { peers, tracks });
+  for (const track of tracks) {
+    void room.subscribe(track.id, { preferredLayer: 'high' });
+  }
 });
 
 room.on('trackPublished', (track) => {
-  console.log(`Track baru tersedia: ${track.kind} (${track.id}) dari ${track.peer_id}`);
-  // Otomatis subscribe ke track tersebut
-  room.subscribe(track.id, { preferredLayer: 'high' });
+  void room.subscribe(track.id, { preferredLayer: 'high' });
 });
 
-room.on('dataReceived', ({ sourcePeerId, payload }) => {
-  console.log(`Pesan obrolan dari ${sourcePeerId}:`, payload);
+room.on('trackSubscribed', ({ track }) => {
+  const el = document.createElement(track.kind === 'video' ? 'video' : 'audio');
+  el.srcObject = new MediaStream([track]);
+  el.autoplay = true;
+  if (el instanceof HTMLVideoElement) el.playsInline = true;
+  document.body.appendChild(el);
 });
 
-// 3. Eksekusi koneksi ke WebSocket Signaling Gateway
-await room.connect('wss://relay.perusahaan.com/ws', 'JWT_AUTH_TOKEN_JIKA_ADA');
+await room.connect('ws://localhost:7880/ws', optionalJwtToken);
 ```
 
 ---
 
-## 3. Publikasi Media (Kamera & Mikrofon)
-
-Gunakan API browser native `navigator.mediaDevices.getUserMedia` untuk mendapatkan media track, lalu publikasikan melalui AlvioRoom:
+## 3. Publish Camera, Mic, Screen Share & Simulcast
 
 ```typescript
-// Dapatkan stream lokal dari kamera dan mikrofon
-const localStream = await navigator.mediaDevices.getUserMedia({
-  audio: {
-    echoCancellation: true,
-    noiseSuppression: true,
-    autoGainControl: true,
-  },
-  video: {
-    width: { ideal: 1280 },
-    height: { ideal: 720 },
-    frameRate: { ideal: 30 },
-  },
+const stream = await navigator.mediaDevices.getUserMedia({
+  audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
 });
 
-// Publikasikan track mikrofon (Audio)
-const audioTrack = localStream.getAudioTracks()[0];
-if (audioTrack) {
-  await room.publishTrack(audioTrack, { source: 'microphone' });
-}
+await room.publishTrack(stream.getAudioTracks()[0], { source: 'microphone' });
+await room.publishTrack(stream.getVideoTracks()[0], {
+  source: 'camera',
+  simulcast: true,
+  layers: ['low', 'medium', 'high'],
+});
 
-// Publikasikan track kamera (Video) dengan Simulcast aktif
-const videoTrack = localStream.getVideoTracks()[0];
-if (videoTrack) {
-  await room.publishTrack(videoTrack, {
-    source: 'camera',
-    simulcast: true, // Mengaktifkan layer High (720p), Medium (360p), Low (180p)
-    layers: ['low', 'medium', 'high'],
-  });
-}
+// Swap tracks without renegotiation (great for AR FX or RNNoise toggle)
+await room.replaceLocalTrack('camera', processedVideoTrack);
+
+// Dynamic simulcast layer selection
+await room.setPreferredLayer('trk_video_123', 'low');
+await room.setPreferredLayer('trk_video_123', 'high');
+
+// Stop publishing
+await room.unpublishTrack('camera');
 ```
 
 ---
 
-## 4. Screen Sharing (Bagi Layar)
-
-Untuk berbagi presentasi atau layar desktop:
+## 4. Full Meeting Suite APIs
 
 ```typescript
-const displayStream = await navigator.mediaDevices.getDisplayMedia({
-  video: {
-    cursor: 'always',
-    frameRate: { max: 30 },
-  },
-  audio: false,
-});
+// Data messaging
+await room.sendData(JSON.stringify({ text: 'Halo tim!' }), { reliable: true });
 
-const screenTrack = displayStream.getVideoTracks()[0];
-await room.publishTrack(screenTrack, {
-  source: 'screen_share',
-  simulcast: false, // Screen sharing umumnya tidak memerlukan simulcast agresif
-  layers: ['high'],
-});
+// Live Subtitles / Closed Captions
+room.sendCaption('Selamat pagi semuanya', { language: 'id-ID', isFinal: true });
+room.on('captionReceived', (cap) => console.log(cap.peer_name, cap.text));
 
-// Bersihkan track saat pengguna menekan tombol "Stop Sharing" bawaan browser
-screenTrack.onended = async () => {
-  console.log('Screen share dihentikan oleh user');
-};
+// Live Polls
+room.createPoll('Deploy hari ini?', ['Gas', 'Besok']);
+room.votePoll('poll_id', 0);
+room.closePoll('poll_id');
+room.requestPollsSync();
+
+// Spotlight & Pinned Announcement
+room.setSpotlight('peer-id-pembicara');
+room.pinMessage('Link slide: https://example.com');
+room.unpinMessage();
+
+// Host Moderation, Lobby & Lobby Chat
+room.setRoomLock(true);
+room.setLobbyEnabled(true);
+room.sendLobbyMessage('Tunggu 2 menit ya, sedang mulai!', 'waiting-peer-id');
+room.approveWaitingPeer('waiting-peer-id');
+room.rejectWaitingPeer('waiting-peer-id', 'Full');
+room.mutePeer('peer-id', 'audio');
+room.kickPeer('peer-id', 'reason');
+room.updatePeerRole('peer-id', 'moderator');
+
+// Breakout Rooms
+room.createBreakoutRooms(['Tim Backend', 'Tim Frontend']);
+room.assignBreakoutPeer('peer-id', 'ruang-utama__bo_1');
+room.broadcastToBreakouts('5 menit lagi kembali ke ruang utama.');
+room.closeBreakoutRooms();
+
+// Zero-Knowledge E2EE Chat + SFrame Media Frames
+const keyId = await room.enableE2ee('room-secret-passphrase');
+await room.sendEncryptedChat('Pesan rahasia');
+
+// Collaborative Whiteboard
+room.requestWhiteboardSync();
+room.sendWhiteboardOp({ id: 'op_1', kind: 'stroke', payload: { color: '#00e5ff', points: [[0, 0], [40, 40]] } });
 ```
 
 ---
 
-## 5. Pemilihan Layer Simulcast Adaptif (Dynamic Layer Selection)
-
-Ketika koneksi klien mengalami degradasi bandwidth atau perangkat berada di tampilan grid kecil (*thumbnail*), klien dapat beralih ke layer rendah secara dinamis:
+## 5. Hybrid Egress Recording & RTMP Live Push
 
 ```typescript
-// Beralih ke kualitas rendah (180p / 150 kbps) untuk menghemat kuota / CPU
-await room.setPreferredLayer('trk_video_12345', 'low');
+// Pure-Rust WebM (zero FFmpeg)
+const rec = await room.startRecording('http://localhost:7880', {
+  format: 'webm',
+  engine: 'native_webm',
+  layout: 'single',
+  authToken: optionalAdminToken,
+});
 
-// Beralih kembali ke kualitas tinggi (720p / 1.5 Mbps) saat user membuka tampilan layar penuh (Pin/Spotlight)
-await room.setPreferredLayer('trk_video_12345', 'high');
+// Multi-peer Grid MP4 via isolated FFmpeg
+await room.startRecording('http://localhost:7880', {
+  format: 'mp4',
+  layout: 'grid',
+  gridSlots: 4,
+  width: 1280,
+  height: 720,
+  authToken: optionalAdminToken,
+});
+
+// RTMP Live Push to YouTube / Twitch
+await room.startRecording('http://localhost:7880', {
+  format: 'rtmp',
+  layout: 'speaker',
+  rtmpUrl: 'rtmp://a.rtmp.youtube.com/live2/YOUR_KEY',
+  authToken: optionalAdminToken,
+});
+
+await room.stopRecording('http://localhost:7880', rec.session_id, optionalAdminToken);
 ```
 
 ---
 
-## 6. Mengirim Pesan Data Channel (Chat, Reaksi, Telemetri)
-
-AlvioRelay mendukung pengiriman data ultra-rendah latensi:
+## 6. Clean Teardown
 
 ```typescript
-// Mengirim pesan obrolan broadcast ke seluruh peserta ruangan (Reliable SCTP)
-await room.sendData(JSON.stringify({ type: 'chat', text: 'Halo semuanya!' }), {
-  reliable: true,
-});
-
-// Mengirim posisi kursor mouse whiteboard (Unreliable lossy untuk latensi sub-10ms)
-await room.sendData(JSON.stringify({ type: 'cursor', x: 420, y: 180 }), {
-  reliable: false,
-});
-```
-
----
-
-## 7. Keluar dan Pembersihan Resource
-
-```typescript
-// Keluar dari ruangan saat ini namun tetap terhubung ke gateway
 await room.leave();
-
-// Atau putuskan koneksi sepenuhnya saat menutup aplikasi
 room.disconnect();
 ```
+
+Both methods close the `RTCPeerConnection`, clear queued ICE candidates, and call `e2ee.clear()` so media frame transforms pass through safely without leaking keys across rooms.

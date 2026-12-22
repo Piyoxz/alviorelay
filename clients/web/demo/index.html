@@ -12,7 +12,6 @@
 </head>
 <body class="dark-theme">
   <div class="app-layout">
-    <!-- TOP NAVIGATION BAR -->
     <header class="app-header">
       <div class="header-left">
         <div class="brand-badge">
@@ -88,9 +87,7 @@
       </div>
     </header>
 
-    <!-- MAIN INTERACTION STAGE -->
     <main class="main-content">
-      <!-- JOIN / SETUP BAR (When not connected or can adjust) -->
       <section class="join-banner glass-panel" id="joinBanner">
         <div class="join-inputs">
           <div class="input-group">
@@ -116,10 +113,8 @@
         </div>
       </section>
 
-      <!-- VIDEO CONFERENCING GRID -->
       <section class="video-stage">
         <div class="video-grid" id="videoGrid">
-          <!-- LOCAL USER TILE -->
           <div class="video-tile local-tile" id="localTile">
             <div class="video-wrapper">
               <video id="localVideo" autoplay playsinline muted></video>
@@ -144,12 +139,10 @@
             </div>
           </div>
 
-          <!-- DYNAMIC REMOTE TILES WILL BE INJECTED HERE -->
         </div>
       </section>
     </main>
 
-    <!-- FLOATING STATS HUD -->
     <div class="stats-hud glass-panel" id="statsHud">
       <div class="hud-header">
         <div class="hud-title">
@@ -194,7 +187,6 @@
       </div>
     </div>
 
-    <!-- VIRTUAL BACKGROUND & AR STUDIO POPOVER -->
     <div class="studio-popover glass-panel hidden" id="fxPopover">
       <div class="hud-header">
         <div class="hud-title">
@@ -223,7 +215,6 @@
       </div>
     </div>
 
-    <!-- RNNOISE AUDIO STUDIO POPOVER -->
     <div class="studio-popover glass-panel hidden" id="audioStudioPopover">
       <div class="hud-header">
         <div class="hud-title">
@@ -254,7 +245,6 @@
       </div>
     </div>
 
-    <!-- LIVE SUBTITLES / CLOSED CAPTIONS OVERLAY -->
     <div class="reaction-stage" id="reactionStage" aria-hidden="true"></div>
     <div class="caption-overlay size-md hidden" id="captionOverlay" aria-live="polite">
       <span class="caption-speaker" id="captionSpeaker">Peserta</span>
@@ -262,7 +252,6 @@
       <span class="caption-text" id="captionText"></span>
     </div>
 
-    <!-- CAPTIONS (CC) STUDIO POPOVER -->
     <div class="studio-popover cc-popover glass-panel hidden" id="captionsPopover">
       <div class="hud-header">
         <div class="hud-title">
@@ -306,7 +295,6 @@
       </div>
     </div>
 
-    <!-- REACTIONS & RAISE HAND POPOVER -->
     <div class="studio-popover reactions-popover glass-panel hidden" id="reactionsPopover">
       <div class="hud-header">
         <div class="hud-title">
@@ -326,7 +314,6 @@
       </div>
     </div>
 
-    <!-- HYBRID EGRESS RECORDING POPOVER -->
     <div class="studio-popover glass-panel hidden" id="recordPopover">
       <div class="hud-header">
         <div class="hud-title">
@@ -341,7 +328,11 @@
           <option value="webm" selected>WebM — Pure Rust (Zero FFmpeg)</option>
           <option value="mp4">MP4 — Isolated FFmpeg</option>
           <option value="hls">HLS — Live .m3u8</option>
+          <option value="rtmp">RTMP — Live Push (YouTube / Twitch)</option>
         </select>
+      </div>
+      <div class="rec-rtmp-row hidden" id="recRtmpUrlRow">
+        <input type="text" id="recRtmpUrlInput" placeholder="rtmp://a.rtmp.youtube.com/live2/KEY">
       </div>
       <div class="hud-mode-row">
         <label for="recLayoutSelect">Mode Layout</label>
@@ -356,7 +347,24 @@
       </div>
     </div>
 
-    <!-- HOST, LOBBY & BREAKOUT ROOMS POPOVER -->
+    <div class="studio-popover polls-popover glass-panel hidden" id="pollsPopover">
+      <div class="hud-header">
+        <div class="hud-title">
+          <span class="hud-dot"></span>
+          <span>Live Polls</span>
+        </div>
+        <span class="engine-badge" id="pollCountBadge">0 Poll</span>
+      </div>
+      <div class="poll-create-box">
+        <input type="text" id="pollQuestionInput" placeholder="Pertanyaan polling...">
+        <input type="text" id="pollOptionsInput" placeholder="Opsi (pisah koma): Setuju, Tunda, Tolak">
+        <button type="button" class="fx-chip" id="createPollBtn">Buat Poll</button>
+      </div>
+      <div class="polls-list" id="pollsList">
+        <div class="host-empty">Belum ada polling aktif di ruangan ini.</div>
+      </div>
+    </div>
+
     <div class="studio-popover host-popover glass-panel hidden" id="hostPopover">
       <div class="hud-header">
         <div class="hud-title">
@@ -403,7 +411,6 @@
       </div>
     </div>
 
-    <!-- COLLABORATIVE WHITEBOARD MODAL -->
     <div class="whiteboard-modal hidden" id="whiteboardModal" role="dialog" aria-modal="true" aria-label="Papan Tulis Kolaboratif">
       <div class="whiteboard-dialog glass-panel">
         <div class="hud-header wb-header">
@@ -453,7 +460,6 @@
       </div>
     </div>
 
-    <!-- BOTTOM FLOATING CONTROL DOCK -->
     <footer class="controls-dock">
       <div class="dock-container glass-panel">
         <button class="control-btn" id="toggleMicBtn" title="Toggle Mikrofon (Mute/Unmute)">
@@ -525,6 +531,13 @@
           <span>Papan</span>
         </button>
 
+        <button class="control-btn" id="togglePollsBtn" title="Live Polls">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>
+          </svg>
+          <span>Poll</span>
+        </button>
+
         <button class="control-btn" id="toggleHostBtn" title="Kontrol Host, Lobby &amp; Breakout Rooms">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/>
@@ -553,7 +566,6 @@
       </div>
     </footer>
 
-    <!-- CHAT SIDE DRAWER (SCTP DATA CHANNELS) -->
     <aside class="chat-drawer glass-panel hidden" id="chatDrawer">
       <div class="drawer-header">
         <div class="drawer-title">
@@ -567,6 +579,13 @@
       <div class="drawer-channel-info">
         <span class="dot-green"></span>
         <span>Kanal Aktif: <code>chat</code> (Reliable Stream)</span>
+      </div>
+      <div class="pinned-banner hidden" id="pinnedBanner">
+        <div class="pinned-content">
+          <span class="pinned-label">PINNED</span>
+          <span class="pinned-text" id="pinnedText"></span>
+        </div>
+        <button type="button" class="btn-icon-xs" id="unpinMsgBtn" title="Lepas Pin">&times;</button>
       </div>
       <div class="e2ee-bar">
         <div class="e2ee-bar-top">
@@ -596,7 +615,6 @@
       </form>
     </aside>
 
-    <!-- MODAL PANDUAN CARA PASANG & INTEGRASI SDK -->
     <div class="modal-backdrop hidden" id="guideModalBackdrop">
       <div class="modal-dialog glass-panel">
         <div class="modal-header">
@@ -615,7 +633,6 @@
         </div>
 
         <div class="modal-body">
-          <!-- TAB 1: NPM -->
           <div class="tab-content active" id="tab-npm">
             <h3>Instalasi Paket Web SDK</h3>
             <p>Gunakan package manager favorit Anda di project frontend (React, Next.js, Vue, Svelte, atau Vanilla Vite):</p>
@@ -633,7 +650,6 @@ pnpm add @alviorelay/client</code></pre>
             <p class="guide-tip"><strong>Catatan:</strong> Web SDK berukuran kecil (&lt; 20 KB), zero heavy dependencies, dan kompatibel penuh dengan modern ES Modules.</p>
           </div>
 
-          <!-- TAB 2: CONNECT -->
           <div class="tab-content" id="tab-connect">
             <h3>Inisialisasi & Bergabung ke Ruangan</h3>
             <p>Buat instance <code>AlvioRoom</code> dan daftarkan event listener siklus hidup ruangan:</p>
@@ -660,7 +676,6 @@ await room.connect('wss://relay.domainanda.com/ws');</code></pre>
             </div>
           </div>
 
-          <!-- TAB 3: PUBLISH -->
           <div class="tab-content" id="tab-publish">
             <h3>Publikasi Kamera, Mikrofon, dan Simulcast Layer</h3>
             <p>Dapatkan stream dari kamera/mikrofon browser dan publikasikan ke SFU dengan dukungan multi-layer simulcast adaptif:</p>
@@ -686,11 +701,10 @@ await room.publishTrack(videoTrack, {
 // 4. Beralih kualitas dinamis untuk menghemat bandwidth
 await room.setPreferredLayer('trk_video_123', 'low'); // 180p
 await room.setPreferredLayer('trk_video_123', 'high'); // 720p</code></pre>
-              <button class="copy-btn" onclick="navigator.clipboard.writeText('await room.publishTrack(videoTrack, { source: camera, simulcast: true });')">Copy</button>
+              <button class="copy-btn" onclick="navigator.clipboard.writeText(`await room.publishTrack(videoTrack, { source: 'camera', simulcast: true });`)">Copy</button>
             </div>
           </div>
 
-          <!-- TAB 4: DATA CHANNEL -->
           <div class="tab-content" id="tab-datachannel">
             <h3>Kanal Data SCTP (Chat & Telemetri Sub-10ms)</h3>
             <p>Kirim pesan broadcast atau titik ke titik (unicast) dengan opsi reliable atau lossy streaming:</p>
@@ -722,7 +736,6 @@ room.on('dataReceived', ({ sourcePeerId, payload }) => {
     </div>
   </div>
 
-  <!-- SCRIPT LOGIC -->
   <script type="module" src="app.js"></script>
 </body>
 </html>

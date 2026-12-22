@@ -1,4 +1,5 @@
 use alvio_webrtc::AlvioRtpPacket;
+use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -6,7 +7,7 @@ use tracing::warn;
 
 /// Virtual recording tap that captures raw media packets directly from the hot path.
 pub struct MediaTap {
-    tx: mpsc::Sender<AlvioRtpPacket>,
+    tx: Mutex<Option<mpsc::Sender<AlvioRtpPacket>>>,
     packets_captured: AtomicU64,
     bytes_captured: AtomicU64,
     active: AtomicBool,
@@ -18,7 +19,7 @@ impl MediaTap {
     pub fn new(capacity: usize) -> (Arc<Self>, mpsc::Receiver<AlvioRtpPacket>) {
         let (tx, rx) = mpsc::channel(capacity);
         let tap = Arc::new(Self {
-            tx,
+            tx: Mutex::new(Some(tx)),
             packets_captured: AtomicU64::new(0),
             bytes_captured: AtomicU64::new(0),
             active: AtomicBool::new(true),
@@ -27,16 +28,18 @@ impl MediaTap {
     }
 
     /// Captures an incoming RTP packet out-of-band.
-    ///
-    /// Never blocks the caller; if queue is momentarily full, warns and drops to protect hot path latency.
     pub fn push_packet(&self, packet: AlvioRtpPacket) {
         if !self.active.load(Ordering::Relaxed) {
             return;
         }
 
         let payload_len = packet.payload.len() as u64;
+        let guard = self.tx.lock();
+        let Some(tx) = guard.as_ref() else {
+            return;
+        };
 
-        match self.tx.try_send(packet) {
+        match tx.try_send(packet) {
             Ok(()) => {
                 self.packets_captured.fetch_add(1, Ordering::Relaxed);
                 self.bytes_captured
@@ -51,8 +54,10 @@ impl MediaTap {
         }
     }
 
+    /// Marks the tap inactive and immediately drops the channel sender to unblock workers.
     pub fn close(&self) {
         self.active.store(false, Ordering::Relaxed);
+        self.tx.lock().take();
     }
 
     pub fn packets_captured(&self) -> u64 {
@@ -71,7 +76,6 @@ impl MediaTap {
 impl Default for MediaTap {
     fn default() -> Self {
         let (tap, _rx) = Self::new(Self::DEFAULT_QUEUE_CAPACITY);
-        // Note: standalone default is rarely used directly without rx
         match Arc::try_unwrap(tap) {
             Ok(tap) => tap,
             Err(arc) => (*arc).clone_box(),
@@ -82,7 +86,7 @@ impl Default for MediaTap {
 impl MediaTap {
     fn clone_box(&self) -> Self {
         Self {
-            tx: self.tx.clone(),
+            tx: Mutex::new(self.tx.lock().clone()),
             packets_captured: AtomicU64::new(self.packets_captured()),
             bytes_captured: AtomicU64::new(self.bytes_captured()),
             active: AtomicBool::new(self.is_active()),

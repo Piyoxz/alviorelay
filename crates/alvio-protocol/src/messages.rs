@@ -47,6 +47,11 @@ impl PeerRole {
     pub const fn can_moderate(self) -> bool {
         matches!(self, Self::Host | Self::Moderator)
     }
+
+    /// Returns `true` for roles permitted to publish media, chat, and whiteboard updates.
+    pub const fn can_publish(self) -> bool {
+        !matches!(self, Self::Viewer)
+    }
 }
 
 /// Metadata information about a connected Peer in a Room.
@@ -79,6 +84,36 @@ pub struct WhiteboardOp {
     pub timestamp_ms: u64,
 }
 
+/// Single option inside a live meeting poll.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollOptionInfo {
+    pub index: usize,
+    pub label: String,
+    pub votes: usize,
+}
+
+/// Live meeting poll state broadcast to room participants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollInfo {
+    pub id: String,
+    pub question: String,
+    pub options: Vec<PollOptionInfo>,
+    pub created_by_peer_id: PeerId,
+    pub created_by_name: String,
+    pub closed: bool,
+    pub total_votes: usize,
+    pub created_at_ms: u64,
+}
+
+/// Pinned chat announcement displayed persistently to all room participants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedMessageInfo {
+    pub text: String,
+    pub pinned_by_peer_id: PeerId,
+    pub pinned_by_name: String,
+    pub timestamp_ms: u64,
+}
+
 /// Metadata information about an active media track.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackInfo {
@@ -101,9 +136,6 @@ pub struct ActiveSpeakerInfo {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
 pub enum SignalMessage {
-    // -------------------------------------------------------------
-    // Client -> Server
-    // -------------------------------------------------------------
     /// Initial client handshake with optional auth token.
     Connect {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -221,14 +253,37 @@ pub enum SignalMessage {
     },
     /// Request the current collaborative whiteboard operation snapshot.
     WhiteboardSyncRequest,
+    /// Create a live room poll.
+    CreatePoll {
+        question: String,
+        options: Vec<String>,
+    },
+    /// Cast or change a vote on an open poll.
+    VotePoll {
+        poll_id: String,
+        option_index: usize,
+    },
+    /// Close an active poll (host/moderator or poll creator).
+    ClosePoll { poll_id: String },
+    /// Request a snapshot of all polls in the current room.
+    PollsSyncRequest,
+    /// Pin or clear the active spotlight peer (host/moderator).
+    SetSpotlight { peer_id: Option<PeerId> },
+    /// Pin an announcement message visible to all participants (host/moderator).
+    PinMessage { text: String },
+    /// Clear the currently pinned announcement message (host/moderator).
+    UnpinMessage,
+    /// Send a message from a moderator to waiting lobby peer(s).
+    SendLobbyMessage {
+        #[serde(default)]
+        target_peer_id: Option<PeerId>,
+        text: String,
+    },
     /// Voluntarily leave the room.
     Leave,
     /// Heartbeat keepalive ping.
     Ping,
 
-    // -------------------------------------------------------------
-    // Server -> Client
-    // -------------------------------------------------------------
     /// Handshake acknowledgment with assigned PeerId.
     Ack { peer_id: PeerId, node_id: String },
     /// Notification of successful room join with snapshot of existing state.
@@ -328,6 +383,27 @@ pub enum SignalMessage {
     WhiteboardEvent { op: WhiteboardOp },
     /// Snapshot of recent collaborative whiteboard operations for late joiners.
     WhiteboardSnapshot { ops: Vec<WhiteboardOp> },
+    /// Broadcast when a new live poll is created.
+    PollCreated { poll: PollInfo },
+    /// Broadcast when poll votes change.
+    PollUpdated { poll: PollInfo },
+    /// Broadcast when a poll is closed.
+    PollClosed { poll_id: String },
+    /// Snapshot of room polls returned on sync request or join.
+    PollsSnapshot { polls: Vec<PollInfo> },
+    /// Broadcast when the host changes the spotlighted peer.
+    SpotlightUpdated {
+        peer_id: Option<PeerId>,
+        by_peer_id: PeerId,
+    },
+    /// Broadcast when a pinned announcement is updated or cleared.
+    PinnedMessageUpdated { message: Option<PinnedMessageInfo> },
+    /// Delivered to waiting lobby peer(s) from a moderator.
+    LobbyMessageReceived {
+        from_peer_name: String,
+        text: String,
+        timestamp_ms: u64,
+    },
     /// Error notification sent to the client.
     Error { code: String, message: String },
     /// Heartbeat keepalive pong.

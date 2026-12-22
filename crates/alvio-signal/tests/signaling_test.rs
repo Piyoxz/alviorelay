@@ -23,13 +23,11 @@ async fn test_full_signaling_lifecycle() {
 
     let ws_url = format!("ws://{addr}/ws");
 
-    // Connect Client 1 (Alice)
     let (ws_stream1, _) = connect_async(&ws_url)
         .await
         .expect("Client 1 should connect");
     let (mut write1, mut read1) = ws_stream1.split();
 
-    // Client 1 should receive ACK
     let first_msg = read1.next().await.unwrap().unwrap();
     let ack_env = SignalEnvelope::from_json(first_msg.to_text().unwrap()).unwrap();
     let alice_peer_id = match ack_env.body {
@@ -40,7 +38,6 @@ async fn test_full_signaling_lifecycle() {
         other => panic!("Expected Ack, got {other:?}"),
     };
 
-    // Client 1 joins room
     let join_msg = SignalEnvelope::new(SignalMessage::Join {
         room_id: RoomId::from("room-alpha"),
         peer_name: "Alice".to_string(),
@@ -51,7 +48,6 @@ async fn test_full_signaling_lifecycle() {
         .await
         .unwrap();
 
-    // Client 1 receives RoomJoined
     let room_joined_msg = read1.next().await.unwrap().unwrap();
     let joined_env = SignalEnvelope::from_json(room_joined_msg.to_text().unwrap()).unwrap();
     match joined_env.body {
@@ -69,7 +65,6 @@ async fn test_full_signaling_lifecycle() {
         other => panic!("Expected RoomJoined, got {other:?}"),
     }
 
-    // Consume initial room state snapshot broadcast on join.
     let state1_msg = read1.next().await.unwrap().unwrap();
     let state1_env = SignalEnvelope::from_json(state1_msg.to_text().unwrap()).unwrap();
     assert!(matches!(
@@ -80,13 +75,11 @@ async fn test_full_signaling_lifecycle() {
         }
     ));
 
-    // Connect Client 2 (Bob)
     let (ws_stream2, _) = connect_async(&ws_url)
         .await
         .expect("Client 2 should connect");
     let (mut write2, mut read2) = ws_stream2.split();
 
-    // Client 2 receives ACK
     let ack2_msg = read2.next().await.unwrap().unwrap();
     let ack2_env = SignalEnvelope::from_json(ack2_msg.to_text().unwrap()).unwrap();
     let bob_peer_id = match ack2_env.body {
@@ -94,7 +87,6 @@ async fn test_full_signaling_lifecycle() {
         other => panic!("Expected Ack for Bob, got {other:?}"),
     };
 
-    // Client 2 joins same room
     let join2_msg = SignalEnvelope::new(SignalMessage::Join {
         room_id: RoomId::from("room-alpha"),
         peer_name: "Bob".to_string(),
@@ -105,7 +97,6 @@ async fn test_full_signaling_lifecycle() {
         .await
         .unwrap();
 
-    // Client 2 receives RoomJoined with Alice in it
     let bob_joined = read2.next().await.unwrap().unwrap();
     let bob_joined_env = SignalEnvelope::from_json(bob_joined.to_text().unwrap()).unwrap();
     match bob_joined_env.body {
@@ -117,7 +108,6 @@ async fn test_full_signaling_lifecycle() {
         other => panic!("Expected RoomJoined for Bob, got {other:?}"),
     }
 
-    // Consume initial room state snapshot for Bob.
     let bob_state_msg = read2.next().await.unwrap().unwrap();
     let bob_state_env = SignalEnvelope::from_json(bob_state_msg.to_text().unwrap()).unwrap();
     assert!(matches!(
@@ -128,7 +118,6 @@ async fn test_full_signaling_lifecycle() {
         }
     ));
 
-    // Client 1 receives PeerJoined notification for Bob
     let peer_joined_msg = read1.next().await.unwrap().unwrap();
     let peer_joined_env = SignalEnvelope::from_json(peer_joined_msg.to_text().unwrap()).unwrap();
     match peer_joined_env.body {
@@ -139,7 +128,6 @@ async fn test_full_signaling_lifecycle() {
         other => panic!("Expected PeerJoined on Alice, got {other:?}"),
     }
 
-    // Client 1 publishes a video track
     let pub_track = SignalEnvelope::new(SignalMessage::PublishTrack {
         kind: StreamKind::Video,
         source: "camera".to_string(),
@@ -150,7 +138,6 @@ async fn test_full_signaling_lifecycle() {
         .await
         .unwrap();
 
-    // Client 1 receives TrackPublished confirmation
     let alice_track_pub = read1.next().await.unwrap().unwrap();
     let alice_track_env = SignalEnvelope::from_json(alice_track_pub.to_text().unwrap()).unwrap();
     let track_id = match alice_track_env.body {
@@ -162,7 +149,6 @@ async fn test_full_signaling_lifecycle() {
         other => panic!("Expected TrackPublished for Alice, got {other:?}"),
     };
 
-    // Client 2 (Bob) receives TrackPublished broadcast
     let bob_track_msg = read2.next().await.unwrap().unwrap();
     let bob_track_env = SignalEnvelope::from_json(bob_track_msg.to_text().unwrap()).unwrap();
     match bob_track_env.body {
@@ -173,14 +159,12 @@ async fn test_full_signaling_lifecycle() {
         other => panic!("Expected TrackPublished broadcast on Bob, got {other:?}"),
     }
 
-    // Client 2 leaves
     let leave_msg = SignalEnvelope::new(SignalMessage::Leave);
     write2
         .send(Message::Text(leave_msg.to_json().unwrap().into()))
         .await
         .unwrap();
 
-    // Client 1 receives PeerLeft notification
     let left_msg = read1.next().await.unwrap().unwrap();
     let left_env = SignalEnvelope::from_json(left_msg.to_text().unwrap()).unwrap();
     match left_env.body {
@@ -224,12 +208,12 @@ async fn test_live_caption_broadcast_between_peers() {
     ))
     .await
     .unwrap();
-    let _ = r1.next().await.unwrap().unwrap(); // RoomJoined
-    let _ = r1.next().await.unwrap().unwrap(); // RoomStateUpdated
+    let _ = r1.next().await.unwrap().unwrap();
+    let _ = r1.next().await.unwrap().unwrap();
 
     let (ws2, _) = connect_async(&ws_url).await.unwrap();
     let (mut w2, mut r2) = ws2.split();
-    let _ = r2.next().await.unwrap().unwrap(); // Ack
+    let _ = r2.next().await.unwrap().unwrap();
     w2.send(Message::Text(
         SignalEnvelope::new(SignalMessage::Join {
             room_id: RoomId::from("room-cc"),
@@ -242,10 +226,9 @@ async fn test_live_caption_broadcast_between_peers() {
     ))
     .await
     .unwrap();
-    let _ = r2.next().await.unwrap().unwrap(); // RoomJoined
-    let _ = r2.next().await.unwrap().unwrap(); // RoomStateUpdated
+    let _ = r2.next().await.unwrap().unwrap();
+    let _ = r2.next().await.unwrap().unwrap();
 
-    // Alice sends a live caption segment; Bob receives CaptionReceived.
     w1.send(Message::Text(
         SignalEnvelope::new(SignalMessage::Caption {
             text: "Halo tim, suara aman?".to_string(),
@@ -381,7 +364,6 @@ async fn test_jwt_auth_lobby_and_host_moderation() {
         .unwrap()
         .as_secs();
 
-    // 1. Unauthenticated join must fail with UNAUTHORIZED.
     let (mut w_unauth, mut r_unauth, _) = connect_ws(&ws_url).await;
     send_msg(
         &mut w_unauth,
@@ -397,7 +379,6 @@ async fn test_jwt_auth_lobby_and_host_moderation() {
         other => panic!("Expected UNAUTHORIZED, got {other:?}"),
     }
 
-    // 2. Host joins with signed JWT and enables Lobby.
     let host_tok = AuthVerifier::sign_hs256(
         secret,
         &AlvioJwtClaims {
@@ -441,7 +422,6 @@ async fn test_jwt_auth_lobby_and_host_moderation() {
     })
     .await;
 
-    // 3. Participant joins with JWT -> placed in lobby until host approves.
     let guest_tok = AuthVerifier::sign_hs256(
         secret,
         &AlvioJwtClaims {
@@ -488,7 +468,6 @@ async fn test_jwt_auth_lobby_and_host_moderation() {
     })
     .await;
 
-    // 4. Host locks room, mutes guest, and kicks guest.
     send_msg(&mut w_host, SignalMessage::SetRoomLock { locked: true }).await;
     let _ = next_matching(&mut r_guest, |m| {
         matches!(m, SignalMessage::RoomStateUpdated { locked: true, .. })
@@ -544,7 +523,6 @@ async fn test_breakout_rooms_lifecycle_and_broadcast() {
     });
     let ws_url = format!("ws://{addr}/ws");
 
-    // In no_auth mode first joiner automatically becomes Host.
     let (mut w_host, mut r_host, _) = connect_ws(&ws_url).await;
     send_msg(
         &mut w_host,
@@ -618,7 +596,6 @@ async fn test_breakout_rooms_lifecycle_and_broadcast() {
         other => panic!("Expected MoveToRoom, got {other:?}"),
     }
 
-    // Bob switches to breakout room over the same WebSocket.
     send_msg(
         &mut w_bob,
         SignalMessage::Join {
@@ -633,7 +610,6 @@ async fn test_breakout_rooms_lifecycle_and_broadcast() {
     })
     .await;
 
-    // Host broadcasts announcement into breakouts.
     send_msg(
         &mut w_host,
         SignalMessage::BroadcastToBreakouts {
@@ -656,7 +632,6 @@ async fn test_breakout_rooms_lifecycle_and_broadcast() {
         other => panic!("Expected BreakoutAnnouncement, got {other:?}"),
     }
 
-    // Host closes all breakouts -> Bob is recalled to main-hall.
     send_msg(&mut w_host, SignalMessage::CloseBreakoutRooms).await;
     match next_matching(&mut r_bob, |m| {
         matches!(m, SignalMessage::MoveToRoom { .. })
@@ -716,7 +691,6 @@ async fn test_e2ee_chat_relay_and_whiteboard_snapshot_sync() {
     })
     .await;
 
-    // 1. Zero-knowledge E2EE message relay preserves ciphertext & IV verbatim.
     send_msg(
         &mut w_alice,
         SignalMessage::EncryptedMessage {
@@ -748,7 +722,6 @@ async fn test_e2ee_chat_relay_and_whiteboard_snapshot_sync() {
         other => panic!("Expected EncryptedMessageReceived, got {other:?}"),
     }
 
-    // 2. Alice draws 2 whiteboard ops; late joiner Charlie receives both via snapshot sync.
     for i in 1..=2 {
         send_msg(
             &mut w_alice,
@@ -792,5 +765,192 @@ async fn test_e2ee_chat_relay_and_whiteboard_snapshot_sync() {
             assert_eq!(ops[1].id, "op-2");
         }
         other => panic!("Expected WhiteboardSnapshot, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn test_polls_spotlight_pins_lobby_chat_and_approved_peer_messaging() {
+    let registry = RoomRegistry::new(10);
+    let app = create_signaling_router(registry, "v04-node".to_string());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let ws_url = format!("ws://{addr}/ws");
+
+    let (mut w_host, mut r_host, host_id) = connect_ws(&ws_url).await;
+    send_msg(
+        &mut w_host,
+        SignalMessage::Join {
+            room_id: RoomId::from("v04-room"),
+            peer_name: "Host".to_string(),
+            metadata: None,
+        },
+    )
+    .await;
+    let _ = next_matching(&mut r_host, |m| {
+        matches!(m, SignalMessage::RoomJoined { .. })
+    })
+    .await;
+
+    send_msg(
+        &mut w_host,
+        SignalMessage::SetLobbyEnabled { enabled: true },
+    )
+    .await;
+    let _ = next_matching(&mut r_host, |m| {
+        matches!(
+            m,
+            SignalMessage::RoomStateUpdated {
+                lobby_enabled: true,
+                ..
+            }
+        )
+    })
+    .await;
+
+    let (mut w_guest, mut r_guest, guest_id) = connect_ws(&ws_url).await;
+    send_msg(
+        &mut w_guest,
+        SignalMessage::Join {
+            room_id: RoomId::from("v04-room"),
+            peer_name: "Guest".to_string(),
+            metadata: None,
+        },
+    )
+    .await;
+    let _ = next_matching(&mut r_guest, |m| {
+        matches!(m, SignalMessage::WaitingInLobby { .. })
+    })
+    .await;
+
+    send_msg(
+        &mut w_host,
+        SignalMessage::SendLobbyMessage {
+            target_peer_id: Some(guest_id.clone()),
+            text: "Sebentar ya, lagi mulai".to_string(),
+        },
+    )
+    .await;
+    match next_matching(&mut r_guest, |m| {
+        matches!(m, SignalMessage::LobbyMessageReceived { .. })
+    })
+    .await
+    {
+        SignalMessage::LobbyMessageReceived { text, .. } => {
+            assert_eq!(text, "Sebentar ya, lagi mulai");
+        }
+        other => panic!("Expected LobbyMessageReceived, got {other:?}"),
+    }
+
+    send_msg(
+        &mut w_host,
+        SignalMessage::ApproveWaitingPeer {
+            target_peer_id: guest_id.clone(),
+        },
+    )
+    .await;
+    let _ = next_matching(&mut r_guest, |m| {
+        matches!(m, SignalMessage::RoomJoined { .. })
+    })
+    .await;
+
+    send_msg(
+        &mut w_guest,
+        SignalMessage::DataMessage {
+            destination_peer_ids: vec![],
+            payload: "halo dari guest".to_string(),
+            reliable: true,
+        },
+    )
+    .await;
+    match next_matching(&mut r_host, |m| {
+        matches!(m, SignalMessage::DataReceived { .. })
+    })
+    .await
+    {
+        SignalMessage::DataReceived {
+            source_peer_id,
+            payload,
+        } => {
+            assert_eq!(source_peer_id, guest_id);
+            assert_eq!(payload, "halo dari guest");
+        }
+        other => panic!("Expected DataReceived from approved guest, got {other:?}"),
+    }
+
+    send_msg(
+        &mut w_host,
+        SignalMessage::CreatePoll {
+            question: "Lanjut demo?".to_string(),
+            options: vec!["Gas".to_string(), "Istirahat".to_string()],
+        },
+    )
+    .await;
+    let poll_id = match next_matching(&mut r_guest, |m| {
+        matches!(m, SignalMessage::PollCreated { .. })
+    })
+    .await
+    {
+        SignalMessage::PollCreated { poll } => {
+            assert_eq!(poll.options.len(), 2);
+            poll.id
+        }
+        other => panic!("Expected PollCreated, got {other:?}"),
+    };
+
+    send_msg(
+        &mut w_guest,
+        SignalMessage::VotePoll {
+            poll_id: poll_id.clone(),
+            option_index: 0,
+        },
+    )
+    .await;
+    match next_matching(&mut r_host, |m| {
+        matches!(m, SignalMessage::PollUpdated { .. })
+    })
+    .await
+    {
+        SignalMessage::PollUpdated { poll } => {
+            assert_eq!(poll.total_votes, 1);
+            assert_eq!(poll.options[0].votes, 1);
+        }
+        other => panic!("Expected PollUpdated, got {other:?}"),
+    }
+
+    send_msg(
+        &mut w_host,
+        SignalMessage::SetSpotlight {
+            peer_id: Some(host_id.clone()),
+        },
+    )
+    .await;
+    match next_matching(&mut r_guest, |m| {
+        matches!(m, SignalMessage::SpotlightUpdated { .. })
+    })
+    .await
+    {
+        SignalMessage::SpotlightUpdated { peer_id, .. } => assert_eq!(peer_id, Some(host_id)),
+        other => panic!("Expected SpotlightUpdated, got {other:?}"),
+    }
+
+    send_msg(
+        &mut w_host,
+        SignalMessage::PinMessage {
+            text: "Meeting direkam".to_string(),
+        },
+    )
+    .await;
+    match next_matching(&mut r_guest, |m| {
+        matches!(m, SignalMessage::PinnedMessageUpdated { .. })
+    })
+    .await
+    {
+        SignalMessage::PinnedMessageUpdated { message } => {
+            assert_eq!(message.unwrap().text, "Meeting direkam");
+        }
+        other => panic!("Expected PinnedMessageUpdated, got {other:?}"),
     }
 }

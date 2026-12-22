@@ -14,9 +14,6 @@ export interface RtcQualityStats {
   timestamp: number;
 }
 
-/**
- * Computes an estimated Mean Opinion Score (1.0 - 4.5) using a simplified ITU-T G.107 E-Model.
- */
 export function computeMosScore(rttMs: number, jitterMs: number, lossRatio: number): number {
   const effectiveLatency = Math.max(0, rttMs) * 0.5 + Math.max(0, jitterMs) * 2.0 + 10.0;
   let r =
@@ -40,6 +37,7 @@ export function classifyQuality(mos: number, lossRatio: number): ConnectionQuali
 
 export class RtcQualityMonitor {
   private timer: ReturnType<typeof setInterval> | null = null;
+  private runId = 0;
   private prevTimestamp = 0;
   private prevBytesSent = 0;
   private prevBytesReceived = 0;
@@ -52,18 +50,20 @@ export class RtcQualityMonitor {
     onStats: (stats: RtcQualityStats) => void,
   ): void {
     this.stop();
+    const myRunId = ++this.runId;
     this.timer = setInterval(async () => {
       try {
         const report = await pc.getStats();
+        if (this.runId !== myRunId) return;
         const snapshot = this.extractSnapshot(report);
         onStats(snapshot);
       } catch {
-        // Ignore transient getStats errors while peer connection is closing.
       }
     }, Math.max(500, intervalMs));
   }
 
   public stop(): void {
+    this.runId++;
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -102,7 +102,7 @@ export class RtcQualityMonitor {
       } else if (stat.type === 'outbound-rtp') {
         bytesSent += Number(stat.bytesSent || 0);
         if (stat.kind === 'video' && typeof stat.framesPerSecond === 'number') {
-          fps = Math.round(stat.framesPerSecond);
+          fps = Math.max(fps, Math.round(stat.framesPerSecond));
         }
         const mime = codecMap.get(stat.codecId);
         if (mime) {

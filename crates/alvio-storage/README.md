@@ -1,52 +1,41 @@
 # alvio-storage
 
-> **Pluggable storage backend abstraction (Local Filesystem & S3-compatible) for AlvioRelay WebRTC SFU.**
+> **Async storage backend trait and path-traversal-hardened `LocalStorage` for AlvioRelay.**
 
 [![crates.io](https://img.shields.io/crates/v/alvio-storage.svg)](https://crates.io/crates/alvio-storage)
-[![Documentation](https://docs.rs/alvio-storage/badge.svg)](https://docs.rs/alvio-storage)
-[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](../../LICENSE-MIT)
+[![docs.rs](https://docs.rs/alvio-storage/badge.svg)](https://docs.rs/alvio-storage)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-MIT)
 
-`alvio-storage` defines the asynchronous `StorageBackend` trait powering egress recordings and persistent media assets in AlvioRelay.
-
----
+> **Where This Crate Fits:** Storage abstraction used by `alvio-egress` and `alvio-relay`. For the runnable server, use **[`alvio-relay`](https://crates.io/crates/alvio-relay)**. See **[Crates Guide](https://github.com/Piyoxz/alviorelay/blob/main/docs/CRATES_GUIDE.md)** and **[Panduan Indonesia](https://github.com/Piyoxz/alviorelay/blob/main/docs/PANDUAN_INDONESIA.md)**.
 
 ## Features
 
-- **Asynchronous Storage Trait**: Universal `put`, `get`, `exists`, `delete`, and streaming upload operations.
-- **Local Storage Engine**: High-throughput file writing with parent directory auto-creation and atomic writes.
-- **S3-Compatible Cloud Storage**: Ready for AWS S3, MinIO, Cloudflare R2, Wasabi, and DigitalOcean Spaces.
-
----
+- Async `StorageBackend` trait (`put`, `get`, `exists`, `delete`).
+- `LocalStorage` rejects empty paths, `\0`, `\`, control chars, `..`, root/prefix paths, and symlink escapes via `canonicalize`.
+- Uses async `tokio::fs::try_exists`.
 
 ## Installation
 
 ```toml
 [dependencies]
-alvio-storage = "0.1.0"
+alvio-storage = "0.4.0"
 ```
 
----
-
-## Example Usage
+## Quick Example
 
 ```rust
-use alvio_storage::{StorageBackend, LocalStorage};
+use alvio_storage::{LocalStorage, StorageBackend};
 use bytes::Bytes;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let storage = LocalStorage::new("./recordings");
-
-    let data = Bytes::from_static(b"sample video bytes");
-    storage.put("room-alpha/meeting.mp4", data).await?;
-
-    assert!(storage.exists("room-alpha/meeting.mp4").await?);
+    storage.put("room-alpha/clip.webm", Bytes::from_static(b"data")).await?;
+    assert!(storage.exists("room-alpha/clip.webm").await?);
     Ok(())
 }
 ```
 
----
-
 ## License
 
-Dual-licensed under either Apache-2.0 or MIT.
+Dual-licensed under [Apache-2.0](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-APACHE) or [MIT](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-MIT).

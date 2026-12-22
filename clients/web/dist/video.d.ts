@@ -12,6 +12,7 @@ export interface VideoProcessorOptions {
     lowLightBoost?: boolean;
     targetFps?: number;
     mediapipeVisionUrl?: string;
+    mediapipeWasmUrl?: string;
     mediapipeModelUrl?: string;
 }
 export interface VideoProcessorStatus {
@@ -20,11 +21,6 @@ export interface VideoProcessorStatus {
     avgFrameMs: number;
     mode: VideoEffectMode;
 }
-/**
- * Virtual Background, Bokeh Blur, Low-Light Boost, and AR Studio overlay processor.
- * Uses MediaPipe Tasks Vision (Apache-2.0, GPU WebGL) when available and gracefully falls back
- * to an offline Canvas2D engine when offline or without WebGL.
- */
 export declare class AlvioVideoProcessor {
     private options;
     private sourceVideo;
@@ -32,6 +28,9 @@ export declare class AlvioVideoProcessor {
     private outCtx;
     private maskCanvas;
     private maskCtx;
+    private tmpMaskCanvas;
+    private tmpMaskCtx;
+    private outputStream;
     private bgImage;
     private segmenter;
     private segmenterLoading;

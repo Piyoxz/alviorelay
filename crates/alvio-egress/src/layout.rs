@@ -140,11 +140,7 @@ pub fn build_speaker_filter_complex(
     ));
 
     for i in 1..=side_count {
-        let out_label = if side_count == 1 {
-            "vside".to_string()
-        } else {
-            format!("vs{i}")
-        };
+        let out_label = format!("vs{i}");
         parts.push(format!(
             "[{i}:v]scale={side_w}:{side_h}:force_original_aspect_ratio=decrease,pad={side_w}:{side_h}:(ow-iw)/2:(oh-ih)/2:color=#09090B,setsar=1,fps=30[{out_label}]"
         ));
@@ -152,7 +148,11 @@ pub fn build_speaker_filter_complex(
 
     if side_count > 1 {
         let labels: String = (1..=side_count).map(|i| format!("[vs{i}]")).collect();
-        parts.push(format!("{labels}vstack=inputs={side_count}[vside]"));
+        parts.push(format!(
+            "{labels}vstack=inputs={side_count},pad={side_w}:{ch}:0:0:color=#09090B[vside]"
+        ));
+    } else {
+        parts.push(format!("[vs1]pad={side_w}:{ch}:0:0:color=#09090B[vside]"));
     }
 
     parts.push("[vmain][vside]hstack=inputs=2[vout]".to_string());
@@ -194,12 +194,14 @@ mod tests {
         assert!(g4.contains("amix=inputs=4:duration=longest:dropout_transition=2[aout]"));
 
         let s4 = build_speaker_filter_complex(4, 4, 1280, 720);
-        assert!(s4.contains("vstack=inputs=3[vside]"));
+        assert!(s4.contains("vstack=inputs=3,pad="));
+        assert!(s4.contains("[vside]"));
         assert!(s4.contains("[vmain][vside]hstack=inputs=2[vout]"));
         assert!(s4.contains("amix=inputs=4"));
 
         let s2 = build_speaker_filter_complex(2, 2, 1280, 720);
         assert!(!s2.contains("vstack"));
+        assert!(s2.contains("[vs1]pad="));
         assert!(s2.contains("[vmain][vside]hstack=inputs=2[vout]"));
     }
 }

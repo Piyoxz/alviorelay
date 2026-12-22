@@ -120,16 +120,13 @@ mod tests {
         assert_eq!(session.peer_id, peer_id);
         assert_eq!(session.stream_key.as_deref(), Some("secret_key_123"));
 
-        // Add trickle ICE candidate
         session
             .add_candidate("candidate:1 1 UDP 2130706431 192.168.1.50 50000 typ host".to_string());
         assert_eq!(session.candidate_count(), 1);
 
-        // Fetch session
         let found = registry.get(&session.resource_id).unwrap();
         assert_eq!(found.resource_id, session.resource_id);
 
-        // Remove session
         let removed = registry.remove(&session.resource_id).unwrap();
         assert_eq!(removed.resource_id, session.resource_id);
         assert_eq!(registry.active_count(), 0);

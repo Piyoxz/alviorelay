@@ -77,7 +77,10 @@ impl AlvioTransport {
         local_addr: SocketAddr,
         external_ip: Option<IpAddr>,
     ) -> AlvioResult<Self> {
-        let mut rtc = Rtc::builder().set_rtp_mode(true).build(Instant::now());
+        let mut rtc = Rtc::builder()
+            .set_rtp_mode(true)
+            .enable_bwe(Some(str0m::bwe::Bitrate::kbps(1500)))
+            .build(Instant::now());
 
         let host_addr = if local_addr.ip().is_unspecified() {
             let loopback = match local_addr.ip() {
@@ -105,7 +108,7 @@ impl AlvioTransport {
 
         Ok(Self {
             rtc,
-            local_addr,
+            local_addr: host_addr,
             connected: false,
             channel_labels: std::collections::HashMap::new(),
             last_audio_level: None,
@@ -148,7 +151,7 @@ impl AlvioTransport {
         &mut self,
         ssrc: u32,
         pt: u8,
-        seq: u16,
+        seq: u64,
         timestamp: u32,
         marker: bool,
         now: Instant,
@@ -161,7 +164,7 @@ impl AlvioTransport {
         };
         let write = RtpWrite::new(
             Pt::from(pt),
-            SeqNo::from(seq as u64),
+            SeqNo::from(seq),
             timestamp,
             now,
             Arc::<[u8]>::from(payload),
@@ -416,6 +419,10 @@ impl AlvioTransport {
                         }
                         continue;
                     }
+                    Event::Closed => {
+                        self.connected = false;
+                        return Ok(Some(AlvioTransportOutput::Disconnected));
+                    }
                     Event::RtpPacket(rtp) => {
                         if let Some(level) = rtp.header.ext_vals.audio_level {
                             let dbov = level.saturating_neg().clamp(0, 127) as u8;
@@ -425,9 +432,9 @@ impl AlvioTransport {
                         let packet = AlvioRtpPacket {
                             header: crate::packet::RtpHeader {
                                 version: rtp.header.version,
-                                has_padding: rtp.header.has_padding,
-                                has_extension: rtp.header.has_extension,
-                                csrc_count: rtp.header.csrc_count as u8,
+                                has_padding: false,
+                                has_extension: false,
+                                csrc_count: 0,
                                 marker: rtp.header.marker,
                                 payload_type: *rtp.header.payload_type,
                                 sequence_number: rtp.header.sequence_number,
@@ -483,10 +490,12 @@ mod tests {
         assert!(transport.is_alive());
         assert!(!transport.is_connected());
 
-        // Also supports unspecified bind addresses by advertising a valid loopback host candidate.
         let any_addr: SocketAddr = "0.0.0.0:7882".parse().unwrap();
         let transport_any = AlvioTransport::with_external_ip(any_addr, None).unwrap();
-        assert_eq!(transport_any.local_addr(), any_addr);
+        assert_eq!(
+            transport_any.local_addr(),
+            "127.0.0.1:7882".parse::<SocketAddr>().unwrap()
+        );
     }
 
     #[test]

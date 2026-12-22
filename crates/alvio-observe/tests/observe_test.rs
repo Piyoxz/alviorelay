@@ -50,7 +50,6 @@ async fn test_health_and_ready_endpoints() {
         .route("/health", get(health_handler))
         .route("/ready", get(ready_handler));
 
-    // 1. Health check
     let health_req = Request::builder()
         .uri("/health")
         .body(Body::empty())
@@ -64,7 +63,6 @@ async fn test_health_and_ready_endpoints() {
     assert_eq!(health_json["status"], "healthy");
     assert!(health_json["version"].is_string());
 
-    // 2. Ready check
     let ready_req = Request::builder()
         .uri("/ready")
         .body(Body::empty())
@@ -77,7 +75,6 @@ async fn test_health_and_ready_endpoints() {
     let ready_json: serde_json::Value = serde_json::from_slice(&ready_body).unwrap();
     assert_eq!(ready_json["status"], "ready");
 
-    // 3. Drain Mode returns 503 Service Unavailable
     alvio_observe::set_draining(true);
     let draining_req = Request::builder()
         .uri("/ready")

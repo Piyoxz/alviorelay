@@ -57,7 +57,6 @@ async fn mock_webhook_handler(
         .unwrap_or_default()
         .to_string();
 
-    // Verify HMAC-SHA256 signature
     let is_valid = state
         .signer
         .verify(timestamp, &body, &signature, Some(60))
@@ -115,7 +114,6 @@ async fn test_webhook_dispatch_and_hmac_verification() {
     let room_id = RoomId::from("auditorium-1");
     let peer_id = PeerId::from("speaker-bob");
 
-    // Dispatch 2 events
     dispatcher
         .dispatch(WebhookEvent::room_created(&room_id))
         .unwrap();
@@ -129,18 +127,15 @@ async fn test_webhook_dispatch_and_hmac_verification() {
         ))
         .unwrap();
 
-    // Allow background worker to deliver
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     let items = received_store.lock().await;
     assert_eq!(items.len(), 2);
 
-    // Verify first event payload content
     let first_json: serde_json::Value = serde_json::from_slice(&items[0].body).unwrap();
     assert_eq!(first_json["event"], "room_created");
     assert_eq!(first_json["payload"]["room_id"], "auditorium-1");
 
-    // Verify second event payload content
     let second_json: serde_json::Value = serde_json::from_slice(&items[1].body).unwrap();
     assert_eq!(second_json["event"], "peer_joined");
     assert_eq!(second_json["payload"]["peer_id"], "speaker-bob");
@@ -163,7 +158,6 @@ async fn test_webhook_retry_on_transient_failure() {
     let signer = WebhookSigner::new(secret).unwrap();
     let received_store = Arc::new(Mutex::new(Vec::new()));
 
-    // Simulate 1 initial 500 error before succeeding
     let mock_state = MockReceiverState {
         received: Arc::clone(&received_store),
         fail_first_n_times: Arc::new(AtomicUsize::new(1)),
@@ -196,7 +190,6 @@ async fn test_webhook_retry_on_transient_failure() {
         .dispatch(WebhookEvent::room_created(&room_id))
         .unwrap();
 
-    // Allow time for 1 retry backoff (50ms)
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     let items = received_store.lock().await;

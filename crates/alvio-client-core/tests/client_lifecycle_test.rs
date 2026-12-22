@@ -14,19 +14,16 @@ async fn test_client_connect_and_room_lifecycle() {
     let (transport, mut server) = MockSignalingTransport::create_pair(32);
     let mut event_rx = room.subscribe_events();
 
-    // 1. Connect
     room.connect(transport, Some("jwt_secret_token".into()))
         .await
         .expect("Connect should succeed");
 
-    // Expect StateChanged(Connecting)
     let event = event_rx.recv().await.unwrap();
     match event {
         ClientEvent::StateChanged(ConnectionState::Connecting) => {}
         other => panic!("Expected StateChanged(Connecting), got {:?}", other),
     }
 
-    // Verify outbound Connect envelope
     let initial_msg = server
         .recv_from_client()
         .await
@@ -42,7 +39,6 @@ async fn test_client_connect_and_room_lifecycle() {
         other => panic!("Expected Connect message, got {:?}", other),
     }
 
-    // 2. Server sends Ack
     let peer_id = PeerId::new("peer-alice-123");
     server
         .send_to_client(SignalEnvelope::new(SignalMessage::Ack {
@@ -52,7 +48,6 @@ async fn test_client_connect_and_room_lifecycle() {
         .await
         .unwrap();
 
-    // Verify Connected event
     let event = event_rx.recv().await.unwrap();
     match event {
         ClientEvent::StateChanged(ConnectionState::Connected) => {}
@@ -74,7 +69,6 @@ async fn test_client_connect_and_room_lifecycle() {
     assert_eq!(room.state(), ConnectionState::Connected);
     assert_eq!(room.self_peer_id(), Some(peer_id.clone()));
 
-    // 3. Client joins room
     let target_room = RoomId::new("room-engineering");
     room.join(
         target_room.clone(),
@@ -98,7 +92,6 @@ async fn test_client_connect_and_room_lifecycle() {
         other => panic!("Expected Join, got {:?}", other),
     }
 
-    // Server sends RoomJoined with snapshot of existing peer Bob
     let bob_peer = PeerInfo {
         id: PeerId::new("peer-bob-456"),
         name: "Bob".into(),
@@ -123,7 +116,6 @@ async fn test_client_connect_and_room_lifecycle() {
         .await
         .unwrap();
 
-    // Verify RoomJoined state
     loop {
         if room.state() == ConnectionState::InRoom {
             break;
@@ -137,7 +129,6 @@ async fn test_client_connect_and_room_lifecycle() {
     assert_eq!(room.tracks().len(), 1);
     assert_eq!(room.tracks()[0].id.as_str(), "trk-bob-audio");
 
-    // 4. Remote peer publishes a new camera track
     let bob_video_track = TrackInfo {
         id: TrackId::new("trk-bob-video"),
         peer_id: bob_peer.id.clone(),
@@ -152,11 +143,9 @@ async fn test_client_connect_and_room_lifecycle() {
         .await
         .unwrap();
 
-    // Check track added to client local state
     tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
     assert_eq!(room.tracks().len(), 2);
 
-    // 5. Data message exchange
     server
         .send_to_client(SignalEnvelope::new(SignalMessage::DataReceived {
             source_peer_id: bob_peer.id.clone(),
@@ -186,7 +175,6 @@ async fn test_client_connect_and_room_lifecycle() {
     }
     assert!(found_data);
 
-    // 6. Leave room
     room.leave().await.unwrap();
     assert_eq!(room.state(), ConnectionState::Connected);
     assert_eq!(room.room_id(), None);
@@ -204,12 +192,10 @@ fn test_ffi_client_lifecycle() {
     assert!(!handle.is_null());
 
     let state = alvio_client_state(handle);
-    assert_eq!(state, 0); // Disconnected
+    assert_eq!(state, 0);
 
-    // Initially no events queued
     let evt = alvio_client_poll_event(handle);
     assert!(evt.is_null());
 
-    // Clean up
     alvio_client_destroy(handle);
 }

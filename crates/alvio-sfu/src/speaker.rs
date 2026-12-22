@@ -108,7 +108,11 @@ impl ActiveSpeakerDetector {
                 });
             }
         }
-        active.sort_unstable_by_key(|s| s.level_dbov);
+        active.sort_unstable_by(|a, b| {
+            a.level_dbov
+                .cmp(&b.level_dbov)
+                .then_with(|| a.peer_id.as_str().cmp(b.peer_id.as_str()))
+        });
         active
     }
 
@@ -191,15 +195,12 @@ mod tests {
         assert_eq!(detector.dominant_speaker(t0), Some(bob.clone()));
         assert!(!detector.is_speaking(&charlie, t0));
 
-        // Within hangover window (200ms < 300ms) bob stays active even without new loud packet.
         let t_hang = t0 + Duration::from_millis(200);
         assert!(detector.is_speaking(&bob, t_hang));
 
-        // After hangover window (500ms > 300ms) bob stops speaking.
         let t_silent = t0 + Duration::from_millis(500);
         assert!(!detector.is_speaking(&bob, t_silent));
 
-        // After expiry (3s > 2s) purge clears all peers.
         assert_eq!(detector.purge_expired(t0 + Duration::from_secs(3)), 3);
     }
 }

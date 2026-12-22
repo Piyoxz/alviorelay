@@ -223,7 +223,14 @@ impl AudioPipeline {
             self.frame_in.copy_from_slice(output);
             self.denoiser.process_frame_f32(&self.frame_in, output)?
         } else {
-            0.0
+            let dbov =
+                AudioLevelMeter::measure(output, 0.0, self.config.speaking_threshold_dbov, 0.0)
+                    .rfc6464_dbov;
+            if dbov <= self.config.speaking_threshold_dbov {
+                1.0
+            } else {
+                0.0
+            }
         };
 
         if self.config.gate_enabled {
@@ -329,13 +336,11 @@ mod tests {
     fn test_pipeline_stream_arbitrary_chunks() {
         let mut pipeline = AudioPipeline::studio_voice();
 
-        // 128 samples -> buffered, 0 complete frames yet.
         let (out1, m1) = pipeline.process_f32_stream(&[0.01f32; 128]);
         assert!(out1.is_empty());
         assert!(m1.is_none());
         assert_eq!(pipeline.pending_samples(), 128);
 
-        // +512 = 640 samples -> 1 complete frame (480) + 160 buffered.
         let (out2, m2) = pipeline.process_f32_stream(&[0.01f32; 512]);
         assert_eq!(out2.len(), RNNOISE_FRAME_SIZE);
         assert!(m2.is_some());

@@ -46,104 +46,127 @@ impl WebhookDispatcher {
         let endpoint_url = config.endpoint_url.clone().unwrap();
         let signer = config
             .secret
-            .as_ref()
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
             .and_then(|sec| WebhookSigner::new(sec).ok());
+        if signer.is_none() {
+            warn!("Webhook secret is empty or missing; outgoing webhooks will be unsigned");
+        }
 
         let (tx, mut rx) = mpsc::channel::<WebhookEvent>(Self::DEFAULT_QUEUE_CAPACITY);
         let worker_metrics = Arc::clone(&metrics);
+
+        if tokio::runtime::Handle::try_current().is_err() {
+            warn!("WebhookDispatcher created outside a Tokio runtime; delivery disabled");
+            return Self {
+                tx: None,
+                enabled: false,
+                metrics,
+            };
+        }
 
         tokio::spawn(async move {
             let client = reqwest::Client::builder()
                 .timeout(Duration::from_secs(10))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new());
+            let limiter = Arc::new(tokio::sync::Semaphore::new(16));
 
             while let Some(event) = rx.recv().await {
-                worker_metrics
-                    .events_dispatched
-                    .fetch_add(1, Ordering::Relaxed);
-                let payload_bytes = match serde_json::to_vec(&event) {
-                    Ok(bytes) => bytes,
-                    Err(e) => {
-                        error!(error = %e, "Failed to serialize webhook event payload");
-                        worker_metrics.events_failed.fetch_add(1, Ordering::Relaxed);
-                        continue;
-                    }
+                let Ok(permit) = limiter.clone().acquire_owned().await else {
+                    break;
                 };
+                let client = client.clone();
+                let endpoint_url = endpoint_url.clone();
+                let signer = signer.clone();
+                let worker_metrics = Arc::clone(&worker_metrics);
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    worker_metrics
+                        .events_dispatched
+                        .fetch_add(1, Ordering::Relaxed);
+                    let payload_bytes = match serde_json::to_vec(&event) {
+                        Ok(bytes) => bytes,
+                        Err(e) => {
+                            error!(error = %e, "Failed to serialize webhook event payload");
+                            worker_metrics.events_failed.fetch_add(1, Ordering::Relaxed);
+                            return;
+                        }
+                    };
 
-                let signature = signer
-                    .as_ref()
-                    .and_then(|s| s.sign(event.timestamp, &payload_bytes).ok());
+                    let signature = signer
+                        .as_ref()
+                        .and_then(|s| s.sign(event.timestamp, &payload_bytes).ok());
 
-                let mut delivered = false;
-                for attempt in 0..Self::MAX_RETRIES {
-                    let mut req = client
-                        .post(&endpoint_url)
-                        .header(reqwest::header::CONTENT_TYPE, "application/json")
-                        .header(reqwest::header::USER_AGENT, "AlvioRelay-Webhooks/0.1.0")
-                        .header("Alvio-Event-Id", &event.id)
-                        .header("Alvio-Timestamp", event.timestamp.to_string())
-                        .body(payload_bytes.clone());
+                    let mut delivered = false;
+                    for attempt in 0..Self::MAX_RETRIES {
+                        let mut req = client
+                            .post(&endpoint_url)
+                            .header(reqwest::header::CONTENT_TYPE, "application/json")
+                            .header(reqwest::header::USER_AGENT, "AlvioRelay-Webhooks/0.4.0")
+                            .header("Alvio-Event-Id", &event.id)
+                            .header("Alvio-Timestamp", event.timestamp.to_string())
+                            .body(payload_bytes.clone());
 
-                    if let Some(ref sig) = signature {
-                        req = req.header("Alvio-Signature", sig);
-                    }
+                        if let Some(ref sig) = signature {
+                            req = req.header("Alvio-Signature", sig);
+                        }
 
-                    match req.send().await {
-                        Ok(resp) => {
-                            if resp.status().is_success() {
-                                debug!(
-                                    event_id = %event.id,
-                                    event = ?event.event,
-                                    attempt,
-                                    "Webhook delivered successfully"
-                                );
-                                worker_metrics
-                                    .events_delivered
-                                    .fetch_add(1, Ordering::Relaxed);
-                                delivered = true;
-                                break;
-                            } else if resp.status().is_client_error() {
+                        match req.send().await {
+                            Ok(resp) => {
+                                if resp.status().is_success() {
+                                    debug!(
+                                        event_id = %event.id,
+                                        event = ?event.event,
+                                        attempt,
+                                        "Webhook delivered successfully"
+                                    );
+                                    worker_metrics
+                                        .events_delivered
+                                        .fetch_add(1, Ordering::Relaxed);
+                                    delivered = true;
+                                    break;
+                                } else if resp.status().is_client_error() {
+                                    warn!(
+                                        event_id = %event.id,
+                                        status = %resp.status(),
+                                        "Webhook rejected by client endpoint (4xx), not retrying"
+                                    );
+                                    break;
+                                } else {
+                                    warn!(
+                                        event_id = %event.id,
+                                        status = %resp.status(),
+                                        attempt,
+                                        "Webhook endpoint returned 5xx, scheduling retry"
+                                    );
+                                }
+                            }
+                            Err(e) => {
                                 warn!(
                                     event_id = %event.id,
-                                    status = %resp.status(),
-                                    "Webhook rejected by client endpoint (4xx), not retrying"
-                                );
-                                break;
-                            } else {
-                                warn!(
-                                    event_id = %event.id,
-                                    status = %resp.status(),
+                                    error = %e,
                                     attempt,
-                                    "Webhook endpoint returned 5xx, scheduling retry"
+                                    "Webhook delivery network error, scheduling retry"
                                 );
                             }
                         }
-                        Err(e) => {
-                            warn!(
-                                event_id = %event.id,
-                                error = %e,
-                                attempt,
-                                "Webhook delivery network error, scheduling retry"
-                            );
+
+                        if attempt + 1 < Self::MAX_RETRIES {
+                            let delay = Duration::from_millis(50 * (1 << attempt));
+                            tokio::time::sleep(delay).await;
                         }
                     }
 
-                    // Exponential backoff: 50ms * 2^attempt
-                    if attempt + 1 < Self::MAX_RETRIES {
-                        let delay = Duration::from_millis(50 * (1 << attempt));
-                        tokio::time::sleep(delay).await;
+                    if !delivered {
+                        worker_metrics.events_failed.fetch_add(1, Ordering::Relaxed);
+                        error!(
+                            event_id = %event.id,
+                            event = ?event.event,
+                            "Webhook delivery permanently failed after max retries"
+                        );
                     }
-                }
-
-                if !delivered {
-                    worker_metrics.events_failed.fetch_add(1, Ordering::Relaxed);
-                    error!(
-                        event_id = %event.id,
-                        event = ?event.event,
-                        "Webhook delivery permanently failed after max retries"
-                    );
-                }
+                });
             }
         });
 

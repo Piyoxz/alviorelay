@@ -1,35 +1,43 @@
 # alvio-sfu
 
-> **Selective Forwarding Unit (SFU) hot-path RTP router, NACK ring buffering, PLI/FIR keyframe storm protection, and simulcast for AlvioRelay.**
+> **Zero-alloc Selective Forwarding Unit (SFU) hot-path RTP router, NACK, BWE, Dynacast, SVC filter, and RoomPipe.**
 
-[![Documentation](https://docs.rs/alvio-sfu/badge.svg)](https://docs.rs/alvio-sfu)
-[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](../../LICENSE-MIT)
+[![crates.io](https://img.shields.io/crates/v/alvio-sfu.svg)](https://crates.io/crates/alvio-sfu)
+[![docs.rs](https://docs.rs/alvio-sfu/badge.svg)](https://docs.rs/alvio-sfu)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-MIT)
 
-`alvio-sfu` implements the high-performance media forwarding engine of AlvioRelay. Operating entirely in-memory with zero mutex contention on the packet delivery hot path, it delivers sub-microsecond routing latencies.
+> **Where This Crate Fits:** Pure media forwarding engine paired with `alvio-webrtc`. For the full server binary, use **[`alvio-relay`](https://crates.io/crates/alvio-relay)**. See **[Crates Guide](https://github.com/Piyoxz/alviorelay/blob/main/docs/CRATES_GUIDE.md)** and **[Panduan Indonesia](https://github.com/Piyoxz/alviorelay/blob/main/docs/PANDUAN_INDONESIA.md)**.
 
----
+## Features
 
-## Architecture & Features
+- Zero-allocation `bytes::Bytes` RTP fan-out with extended `AtomicU64` sequence rewriting (`RtpRouter`).
+- Wrap-safe `NackBuffer` & `NackGenerator`, throttled `KeyframeController` (PLI/FIR).
+- `BweController`, `DynacastController`, 3-tier `LayerSelector` (`q`/`h`/`f`), and `ActiveSpeakerDetector`.
+- Dependency-safe VP9/AV1 **`SvcLayerFilter`** (`spatial` + `temporal`).
+- Bounded lock-free multi-node cascade **`RoomPipe`**.
+- `RtpQualityTracker` and ITU-T G.107 MOS scoring (`compute_mos`, `classify_quality`).
 
-- **Zero-Allocation Hot Path**: RTP datagrams are forwarded using reference-counted `bytes::Bytes` with zero clone overhead.
-- **SSRC & Sequence Rewriting**: Consumers receive clean, continuous sequence numbers without gap anomalies during publisher switches.
-- **NACK Ring Buffer**: In-memory ring buffer (up to 1,024 packets per track) for instant packet retransmission on network drop.
-- **PLI / FIR Keyframe Throttling**: Protects publishers from request storms when multiple participants join simultaneously.
-- **Dynamic Simulcast Adaptation**: Seamless layer switching (`q` / quarter, `h` / half, `f` / full) triggered by bandwidth estimation feedback.
-- **SCTP Data Channels Routing**: Unicast and broadcast routing for in-room real-time messaging and spatial telemetry.
+## Installation
 
----
+```toml
+[dependencies]
+alvio-sfu = "0.4.0"
+```
 
-## Benchmarks
+## Quick Example
 
-Benchmarked on AMD Ryzen / Intel Core using Criterion (`benches/sfu_routing_bench.rs`):
-- **RTP Header Rewriting**: `18.4 ns`
-- **NACK Buffer Put & Get**: `41.2 ns`
-- **100-Peer Fanout Latency**: `1.2 µs`
-- **Data Channel Broadcast Throughput**: `> 1,000,000 msg/sec`
+```rust
+use alvio_sfu::{SvcLayerFilter, SvcLayerTarget, SvcPacketDescriptor};
 
----
+let mut filter = SvcLayerFilter::new(SvcLayerTarget { spatial: 0, temporal: 2 });
+assert!(filter.should_forward(SvcPacketDescriptor {
+    spatial: 0,
+    temporal: 1,
+    is_keyframe: false,
+    is_end_of_frame: true,
+}));
+```
 
 ## License
 
-Dual-licensed under either Apache-2.0 or MIT.
+Dual-licensed under [Apache-2.0](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-APACHE) or [MIT](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-MIT).

@@ -13,6 +13,7 @@ export interface VideoProcessorOptions {
   lowLightBoost?: boolean;
   targetFps?: number;
   mediapipeVisionUrl?: string;
+  mediapipeWasmUrl?: string;
   mediapipeModelUrl?: string;
 }
 
@@ -30,11 +31,6 @@ const DEFAULT_MEDIAPIPE_WASM =
 const DEFAULT_SELFIE_MODEL =
   'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite';
 
-/**
- * Virtual Background, Bokeh Blur, Low-Light Boost, and AR Studio overlay processor.
- * Uses MediaPipe Tasks Vision (Apache-2.0, GPU WebGL) when available and gracefully falls back
- * to an offline Canvas2D engine when offline or without WebGL.
- */
 export class AlvioVideoProcessor {
   private options: Required<
     Pick<
@@ -49,6 +45,9 @@ export class AlvioVideoProcessor {
   private outCtx: CanvasRenderingContext2D | null = null;
   private maskCanvas: HTMLCanvasElement | null = null;
   private maskCtx: CanvasRenderingContext2D | null = null;
+  private tmpMaskCanvas: HTMLCanvasElement | null = null;
+  private tmpMaskCtx: CanvasRenderingContext2D | null = null;
+  private outputStream: MediaStream | null = null;
   private bgImage: HTMLImageElement | null = null;
   private segmenter: any = null;
   private segmenterLoading = false;
@@ -72,6 +71,7 @@ export class AlvioVideoProcessor {
       targetFps: options.targetFps ?? 30,
       backgroundImageUrl: options.backgroundImageUrl,
       mediapipeVisionUrl: options.mediapipeVisionUrl,
+      mediapipeWasmUrl: options.mediapipeWasmUrl,
       mediapipeModelUrl: options.mediapipeModelUrl,
     };
   }
@@ -105,7 +105,8 @@ export class AlvioVideoProcessor {
 
     this.fpsWindowStart = performance.now();
     this.rafId = requestAnimationFrame((ts) => this.renderLoop(ts));
-    return this.outCanvas.captureStream(this.options.targetFps);
+    this.outputStream = this.outCanvas.captureStream(this.options.targetFps);
+    return this.outputStream;
   }
 
   public setOptions(partial: Partial<VideoProcessorOptions>): void {
@@ -125,6 +126,9 @@ export class AlvioVideoProcessor {
       this.bgImage = source;
     }
     this.options.mode = 'image';
+    if (!this.segmenter) {
+      void this.ensureSegmenter();
+    }
   }
 
   public getStatus(): VideoProcessorStatus {
@@ -152,7 +156,9 @@ export class AlvioVideoProcessor {
       const visionUrl = this.options.mediapipeVisionUrl ?? DEFAULT_MEDIAPIPE_VISION;
       const dynamicImport = new Function('u', 'return import(u)') as (u: string) => Promise<any>;
       const vision = await dynamicImport(visionUrl);
-      const fileset = await vision.FilesetResolver.forVisionTasks(DEFAULT_MEDIAPIPE_WASM);
+      const fileset = await vision.FilesetResolver.forVisionTasks(
+        this.options.mediapipeWasmUrl ?? DEFAULT_MEDIAPIPE_WASM,
+      );
       this.segmenter = await vision.ImageSegmenter.createFromOptions(fileset, {
         baseOptions: {
           modelAssetPath: this.options.mediapipeModelUrl ?? DEFAULT_SELFIE_MODEL,
@@ -178,7 +184,6 @@ export class AlvioVideoProcessor {
       const elapsed = performance.now() - start;
       this.avgFrameMs = this.avgFrameMs === 0 ? elapsed : this.avgFrameMs * 0.85 + elapsed * 0.15;
 
-      // Anti-lag adaptive FPS / mask resolution governor.
       if (this.avgFrameMs > minInterval * 0.9 && this.maskScale > 0.5) {
         this.maskScale = Math.max(0.5, this.maskScale - 0.1);
       } else if (this.avgFrameMs < minInterval * 0.45 && this.maskScale < 1.0) {
@@ -205,6 +210,7 @@ export class AlvioVideoProcessor {
 
     const w = this.sourceVideo.videoWidth || 1280;
     const h = this.sourceVideo.videoHeight || 720;
+    if (w < 8 || h < 8) return;
     if (this.outCanvas.width !== w || this.outCanvas.height !== h) {
       this.outCanvas.width = w;
       this.outCanvas.height = h;
@@ -221,7 +227,6 @@ export class AlvioVideoProcessor {
       return;
     }
 
-    // 1. Draw background layer.
     if (this.options.mode === 'blur') {
       ctx.save();
       ctx.filter = `blur(${this.options.blurStrengthPx}px) brightness(0.92)`;
@@ -233,7 +238,6 @@ export class AlvioVideoProcessor {
       this.drawProceduralBackdrop(ctx, w, h, this.options.backgroundPreset);
     }
 
-    // 2. Render person foreground cutout (MediaPipe GPU mask or soft Canvas fallback).
     const mw = Math.max(160, Math.round(320 * this.maskScale));
     const mh = Math.max(90, Math.round(180 * this.maskScale));
     if (this.maskCanvas.width !== mw || this.maskCanvas.height !== mh) {
@@ -249,25 +253,40 @@ export class AlvioVideoProcessor {
 
     let usedMpMask = false;
     if (this.segmenter) {
+      let result: any = null;
+      let mask: any = null;
       try {
-        const result = this.segmenter.segmentForVideo(this.sourceVideo, ts);
-        const mask = result?.confidenceMasks?.[0];
+        result = this.segmenter.segmentForVideo(this.sourceVideo, ts);
+        mask = result?.confidenceMasks?.[0];
         if (mask && typeof mask.getAsFloat32Array === 'function') {
           const floats: Float32Array = mask.getAsFloat32Array();
-          const imgData = this.maskCtx.createImageData(mask.width, mask.height);
-          for (let i = 0; i < floats.length; i++) {
-            const alpha = Math.round(Math.min(1, Math.max(0, floats[i])) * 255);
-            imgData.data[i * 4 + 3] = alpha;
+          if (!this.tmpMaskCanvas) {
+            this.tmpMaskCanvas = document.createElement('canvas');
+            this.tmpMaskCtx = this.tmpMaskCanvas.getContext('2d');
           }
-          const tmp = document.createElement('canvas');
-          tmp.width = mask.width;
-          tmp.height = mask.height;
-          tmp.getContext('2d')?.putImageData(imgData, 0, 0);
-          this.maskCtx.drawImage(tmp, 0, 0, mw, mh);
-          usedMpMask = true;
+          if (
+            this.tmpMaskCanvas.width !== mask.width ||
+            this.tmpMaskCanvas.height !== mask.height
+          ) {
+            this.tmpMaskCanvas.width = mask.width;
+            this.tmpMaskCanvas.height = mask.height;
+          }
+          const imgData = this.tmpMaskCtx?.createImageData(mask.width, mask.height);
+          if (imgData && this.tmpMaskCtx) {
+            for (let i = 0; i < floats.length; i++) {
+              const alpha = Math.round(Math.min(1, Math.max(0, floats[i])) * 255);
+              imgData.data[i * 4 + 3] = alpha;
+            }
+            this.tmpMaskCtx.putImageData(imgData, 0, 0);
+            this.maskCtx.drawImage(this.tmpMaskCanvas, 0, 0, mw, mh);
+            usedMpMask = true;
+          }
         }
       } catch {
         this.engine = 'canvas-offline';
+      } finally {
+        if (mask && typeof mask.close === 'function') mask.close();
+        if (result && typeof result.close === 'function') result.close();
       }
     }
 
@@ -290,7 +309,6 @@ export class AlvioVideoProcessor {
 
     ctx.drawImage(this.maskCanvas, 0, 0, w, h);
 
-    // 3. Draw AR overlays when in `ar` mode.
     if (this.options.mode === 'ar') {
       this.drawArOverlay(ctx, w, h);
     }
@@ -342,7 +360,6 @@ export class AlvioVideoProcessor {
       ctx.strokeRect(18, 18, w - 36, h - 36);
     }
 
-    // Lower-third broadcast nameplate.
     const padX = 28;
     const barH = 54;
     const barY = h - barH - 28;
@@ -381,10 +398,16 @@ export class AlvioVideoProcessor {
     if (this.segmenter && typeof this.segmenter.close === 'function') {
       this.segmenter.close();
     }
+    if (this.outputStream) {
+      this.outputStream.getTracks().forEach((t) => t.stop());
+      this.outputStream = null;
+    }
     this.segmenter = null;
     this.outCanvas = null;
     this.outCtx = null;
     this.maskCanvas = null;
     this.maskCtx = null;
+    this.tmpMaskCanvas = null;
+    this.tmpMaskCtx = null;
   }
 }

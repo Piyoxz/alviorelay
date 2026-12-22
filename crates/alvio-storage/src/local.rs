@@ -2,7 +2,7 @@ use crate::backend::{StorageBackend, StorageMetadata};
 use crate::error::{StorageError, StorageResult};
 use async_trait::async_trait;
 use bytes::Bytes;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::fs;
 use tracing::debug;
@@ -21,9 +21,57 @@ impl LocalStorage {
         }
     }
 
-    fn resolve_path(&self, path: &str) -> PathBuf {
-        let clean_path = path.trim_start_matches(['/', '\\']);
-        self.root_dir.join(clean_path)
+    fn resolve_path(&self, path: &str) -> StorageResult<PathBuf> {
+        if path.is_empty() || path.contains('\0') {
+            return Err(StorageError::Config(format!(
+                "Invalid storage path: {path}"
+            )));
+        }
+        if path.chars().any(|c| c.is_control()) || path.contains('\\') {
+            return Err(StorageError::Config(format!(
+                "Invalid storage path: {path}"
+            )));
+        }
+        let candidate = Path::new(path);
+        let mut normalized = PathBuf::new();
+        for comp in candidate.components() {
+            match comp {
+                Component::Normal(seg) => normalized.push(seg),
+                Component::CurDir => continue,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(StorageError::Config(format!(
+                        "Invalid storage path: {path}"
+                    )));
+                }
+            }
+        }
+        if normalized.as_os_str().is_empty() {
+            return Err(StorageError::Config(format!(
+                "Invalid storage path: {path}"
+            )));
+        }
+        let joined = self.root_dir.join(&normalized);
+        if let (Ok(root_canon), Ok(target_canon)) = (
+            std::fs::canonicalize(&self.root_dir),
+            std::fs::canonicalize(&joined),
+        ) {
+            if !target_canon.starts_with(&root_canon) {
+                return Err(StorageError::Config(format!(
+                    "Invalid storage path: {path}"
+                )));
+            }
+        } else if let (Ok(root_canon), Some(parent)) =
+            (std::fs::canonicalize(&self.root_dir), joined.parent())
+        {
+            if let Ok(parent_canon) = std::fs::canonicalize(parent) {
+                if !parent_canon.starts_with(&root_canon) {
+                    return Err(StorageError::Config(format!(
+                        "Invalid storage path: {path}"
+                    )));
+                }
+            }
+        }
+        Ok(joined)
     }
 
     fn detect_content_type(path: &str) -> &'static str {
@@ -46,9 +94,19 @@ impl LocalStorage {
 #[async_trait]
 impl StorageBackend for LocalStorage {
     async fn put(&self, path: &str, data: Bytes) -> StorageResult<StorageMetadata> {
-        let full_path = self.resolve_path(path);
+        let full_path = self.resolve_path(path)?;
         if let Some(parent) = full_path.parent() {
             fs::create_dir_all(parent).await?;
+        }
+        if let (Ok(root_canon), Some(parent)) =
+            (std::fs::canonicalize(&self.root_dir), full_path.parent())
+        {
+            let parent_canon = std::fs::canonicalize(parent)?;
+            if !parent_canon.starts_with(&root_canon) {
+                return Err(StorageError::Config(format!(
+                    "Invalid storage path: {path}"
+                )));
+            }
         }
 
         let size_bytes = data.len() as u64;
@@ -69,8 +127,8 @@ impl StorageBackend for LocalStorage {
     }
 
     async fn get(&self, path: &str) -> StorageResult<Bytes> {
-        let full_path = self.resolve_path(path);
-        if !full_path.exists() {
+        let full_path = self.resolve_path(path)?;
+        if !fs::try_exists(&full_path).await? {
             return Err(StorageError::NotFound(path.to_string()));
         }
 
@@ -79,8 +137,8 @@ impl StorageBackend for LocalStorage {
     }
 
     async fn delete(&self, path: &str) -> StorageResult<()> {
-        let full_path = self.resolve_path(path);
-        if full_path.exists() {
+        let full_path = self.resolve_path(path)?;
+        if fs::try_exists(&full_path).await? {
             fs::remove_file(&full_path).await?;
             debug!(path = %full_path.display(), "Deleted local storage asset");
         }
@@ -88,14 +146,15 @@ impl StorageBackend for LocalStorage {
     }
 
     async fn exists(&self, path: &str) -> StorageResult<bool> {
-        let full_path = self.resolve_path(path);
-        Ok(full_path.exists())
+        let full_path = self.resolve_path(path)?;
+        Ok(fs::try_exists(&full_path).await?)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[tokio::test]
     async fn test_local_storage_put_get_exists_delete() {
         let test_dir = std::env::temp_dir().join(format!(
@@ -124,5 +183,31 @@ mod tests {
 
         storage.delete(test_path).await.unwrap();
         assert!(!storage.exists(test_path).await.unwrap());
+        let _ = std::fs::remove_dir_all(&test_dir);
+    }
+
+    #[tokio::test]
+    async fn test_local_storage_rejects_path_traversal() {
+        let test_dir = std::env::temp_dir().join(format!(
+            "alvio_storage_sec_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let storage = LocalStorage::new(&test_dir);
+
+        for bad in [
+            "",
+            "../secret.txt",
+            "foo/../../etc/passwd",
+            "/etc/passwd",
+            "C:\\Windows\\win.ini",
+            "room\\evil.mp4",
+            "bad\0name.mp4",
+        ] {
+            let res = storage.put(bad, Bytes::from_static(b"x")).await;
+            assert!(res.is_err(), "expected rejection for path '{bad}'");
+        }
     }
 }

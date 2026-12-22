@@ -4,9 +4,6 @@ exports.AlvioCaptionController = void 0;
 exports.formatSrtTimestamp = formatSrtTimestamp;
 exports.formatTranscriptSrt = formatTranscriptSrt;
 exports.formatTranscriptTxt = formatTranscriptTxt;
-/**
- * Formats a relative duration in milliseconds as an SRT timestamp (`HH:MM:SS,mmm`).
- */
 function formatSrtTimestamp(ms) {
     const safeMs = Math.max(0, Math.floor(ms));
     const hours = Math.floor(safeMs / 3_600_000);
@@ -21,9 +18,6 @@ function formatSrtTimestamp(ms) {
         ',' +
         String(millis).padStart(3, '0'));
 }
-/**
- * Formats finalized caption entries into a standard SubRip (`.srt`) transcript string.
- */
 function formatTranscriptSrt(entries) {
     const finals = entries.filter((e) => e.isFinal && e.text.trim().length > 0);
     if (finals.length === 0)
@@ -46,9 +40,6 @@ function formatTranscriptSrt(entries) {
     }
     return blocks.join('\n\n') + '\n';
 }
-/**
- * Formats finalized caption entries into a readable plain-text transcript.
- */
 function formatTranscriptTxt(entries) {
     const finals = entries.filter((e) => e.isFinal && e.text.trim().length > 0);
     if (finals.length === 0)
@@ -64,10 +55,6 @@ function formatTranscriptTxt(entries) {
     })
         .join('\n') + '\n');
 }
-/**
- * Live closed-caption controller backed by the browser Web Speech API with pluggable
- * external STT input (`pushExternalCaption`) for Whisper.cpp / Faster-Whisper / Deepgram.
- */
 class AlvioCaptionController {
     language;
     maxHistory;
@@ -125,6 +112,9 @@ class AlvioCaptionController {
         };
         recognition.onerror = (event) => {
             const msg = String(event?.error ?? 'speech-recognition-error');
+            if (msg === 'not-allowed' || msg === 'service-not-allowed' || msg === 'audio-capture') {
+                this.running = false;
+            }
             this.onError?.(msg);
         };
         recognition.onend = () => {
@@ -133,7 +123,6 @@ class AlvioCaptionController {
                     recognition.start();
                 }
                 catch {
-                    // Ignore rapid restart race conditions.
                 }
             }
         };
@@ -160,7 +149,6 @@ class AlvioCaptionController {
                 rec.stop();
             }
             catch {
-                // Ignore stop error if already stopped.
             }
         }
     }
@@ -173,10 +161,6 @@ class AlvioCaptionController {
             this.recognition.lang = this.language;
         }
     }
-    /**
-     * Injects a caption from an external STT engine (e.g. Whisper.cpp, Faster-Whisper,
-     * Deepgram) or from a remote participant received over WebSocket signaling.
-     */
     pushExternalCaption(entry) {
         const item = {
             id: `cc_${Date.now()}_${++this.seq}`,

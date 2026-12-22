@@ -49,9 +49,20 @@ impl RtpHeader {
         let timestamp = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
         let ssrc = u32::from_be_bytes([buf[8], buf[9], buf[10], buf[11]]);
 
-        let header_len = Self::FIXED_SIZE + (csrc_count as usize * 4);
+        let mut header_len = Self::FIXED_SIZE + (csrc_count as usize * 4);
         if buf.len() < header_len {
             return Err(RtpParseError::TooShort);
+        }
+
+        if has_extension {
+            if buf.len() < header_len + 4 {
+                return Err(RtpParseError::TooShort);
+            }
+            let ext_words = u16::from_be_bytes([buf[header_len + 2], buf[header_len + 3]]) as usize;
+            header_len += 4 + ext_words * 4;
+            if buf.len() < header_len {
+                return Err(RtpParseError::TooShort);
+            }
         }
 
         Ok((
@@ -71,6 +82,9 @@ impl RtpHeader {
     }
 
     pub fn write_into(&self, buf: &mut [u8]) {
+        if buf.len() < Self::FIXED_SIZE {
+            return;
+        }
         let b0 = (self.version << 6)
             | ((self.has_padding as u8) << 5)
             | ((self.has_extension as u8) << 4)
@@ -94,8 +108,18 @@ pub struct AlvioRtpPacket {
 
 impl AlvioRtpPacket {
     pub fn parse(bytes: Bytes) -> Result<Self, RtpParseError> {
-        let (header, header_len) = RtpHeader::parse(&bytes)?;
-        let payload = bytes.slice(header_len..);
+        let (mut header, header_len) = RtpHeader::parse(&bytes)?;
+        let mut end = bytes.len();
+        if header.has_padding && end > header_len {
+            let pad_len = bytes[end - 1] as usize;
+            if pad_len > 0 && pad_len <= end - header_len {
+                end -= pad_len;
+            }
+            header.has_padding = false;
+        }
+        header.has_extension = false;
+        header.csrc_count = 0;
+        let payload = bytes.slice(header_len..end);
         Ok(Self { header, payload })
     }
 
@@ -112,8 +136,12 @@ impl AlvioRtpPacket {
 
     pub fn serialize(&self) -> Bytes {
         let mut buf = BytesMut::with_capacity(RtpHeader::FIXED_SIZE + self.payload.len());
+        let mut header = self.header;
+        header.has_padding = false;
+        header.has_extension = false;
+        header.csrc_count = 0;
         let mut header_bytes = [0u8; RtpHeader::FIXED_SIZE];
-        self.header.write_into(&mut header_bytes);
+        header.write_into(&mut header_bytes);
         buf.put_slice(&header_bytes);
         buf.put_slice(&self.payload);
         buf.freeze()
@@ -132,7 +160,7 @@ mod tests {
             has_extension: false,
             csrc_count: 0,
             marker: true,
-            payload_type: 96, // VP8
+            payload_type: 96,
             sequence_number: 1042,
             timestamp: 90000,
             ssrc: 0x12345678,
@@ -149,9 +177,7 @@ mod tests {
     #[test]
     fn test_packet_rewriting() {
         let mut raw = vec![
-            0x80, 0x60, 0x00, 0x05, // v2, pt 96, seq 5
-            0x00, 0x01, 0x5F, 0x90, // ts 90000
-            0x11, 0x22, 0x33, 0x44, // ssrc
+            0x80, 0x60, 0x00, 0x05, 0x00, 0x01, 0x5F, 0x90, 0x11, 0x22, 0x33, 0x44,
         ];
         raw.extend_from_slice(b"sample_vp8_frame_payload");
 

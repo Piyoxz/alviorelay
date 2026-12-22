@@ -1,7 +1,7 @@
 use alvio_core::{PeerId, StreamKind, StreamLayer, TrackId};
 use alvio_webrtc::AlvioRtpPacket;
 use parking_lot::RwLock;
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// A published media stream originating from a Peer.
 #[derive(Debug, Clone)]
@@ -77,7 +77,7 @@ pub struct StreamConsumer {
     target_layer: RwLock<StreamLayer>,
     current_layer: RwLock<StreamLayer>,
     pending_switch: RwLock<Option<StreamLayer>>,
-    seq_counter: AtomicU16,
+    seq_counter: AtomicU64,
     active: AtomicBool,
 }
 
@@ -96,7 +96,7 @@ impl StreamConsumer {
             target_layer: RwLock::new(target_layer),
             current_layer: RwLock::new(target_layer),
             pending_switch: RwLock::new(None),
-            seq_counter: AtomicU16::new(initial_seq),
+            seq_counter: AtomicU64::new(initial_seq as u64),
             active: AtomicBool::new(true),
         }
     }
@@ -135,15 +135,12 @@ impl StreamConsumer {
         if let Some(target) = pending {
             if packet_layer == target {
                 if is_keyframe {
-                    // Clean keyframe synchronization achieved: complete the layer switch!
                     *self.current_layer.write() = target;
                     *self.pending_switch.write() = None;
                     return true;
                 }
-                // Target layer packet received, but not a keyframe yet -> hold off
                 return false;
             } else if packet_layer == *self.current_layer.read() {
-                // Continue forwarding old layer until target keyframe arrives
                 return true;
             } else {
                 return false;
@@ -157,8 +154,28 @@ impl StreamConsumer {
     ///
     /// Monotonically increments `seq_counter` regardless of layer transitions.
     pub fn rewrite_packet(&self, packet: &AlvioRtpPacket) -> AlvioRtpPacket {
-        let seq = self.seq_counter.fetch_add(1, Ordering::Relaxed);
-        packet.with_rewritten_meta(self.target_ssrc, seq, packet.header.timestamp)
+        let ext_seq = self.seq_counter.fetch_add(1, Ordering::Relaxed);
+        packet.with_rewritten_meta(
+            self.target_ssrc,
+            (ext_seq & 0xFFFF) as u16,
+            packet.header.timestamp,
+        )
+    }
+
+    /// Rewrites the packet and also returns the 64-bit extended sequence number for SRTP ROC.
+    pub fn rewrite_packet_extended(&self, packet: &AlvioRtpPacket) -> (u64, AlvioRtpPacket) {
+        let ext_seq = self.seq_counter.fetch_add(1, Ordering::Relaxed);
+        let rewritten = packet.with_rewritten_meta(
+            self.target_ssrc,
+            (ext_seq & 0xFFFF) as u16,
+            packet.header.timestamp,
+        );
+        (ext_seq, rewritten)
+    }
+
+    /// Returns the next monotonic 64-bit extended sequence number for this consumer.
+    pub fn current_extended_seq(&self) -> u64 {
+        self.seq_counter.load(Ordering::Relaxed)
     }
 
     pub fn is_active(&self) -> bool {
@@ -187,27 +204,21 @@ mod tests {
         assert_eq!(consumer.current_layer(), StreamLayer::High);
         assert_eq!(consumer.target_layer(), StreamLayer::High);
 
-        // While on High, only High packets are forwarded
         assert!(consumer.should_forward(StreamLayer::High, false));
         assert!(!consumer.should_forward(StreamLayer::Low, false));
         assert!(!consumer.should_forward(StreamLayer::Medium, false));
 
-        // Request switch to Low
         consumer.request_layer_switch(StreamLayer::Low);
         assert_eq!(consumer.target_layer(), StreamLayer::Low);
-        assert_eq!(consumer.current_layer(), StreamLayer::High); // Still on High until Low keyframe arrives
+        assert_eq!(consumer.current_layer(), StreamLayer::High);
 
-        // High packets are still forwarded
         assert!(consumer.should_forward(StreamLayer::High, false));
 
-        // Low non-keyframe packet is dropped
         assert!(!consumer.should_forward(StreamLayer::Low, false));
 
-        // Low keyframe arrives! Switch completed!
         assert!(consumer.should_forward(StreamLayer::Low, true));
         assert_eq!(consumer.current_layer(), StreamLayer::Low);
 
-        // Now on Low, High packets are dropped and Low packets are forwarded
         assert!(!consumer.should_forward(StreamLayer::High, false));
         assert!(consumer.should_forward(StreamLayer::Low, false));
     }

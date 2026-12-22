@@ -33,6 +33,17 @@ pub fn create_signaling_router_with_config(
     media_bridge: Option<Arc<dyn MediaBridge>>,
     auth: Arc<AuthVerifier>,
 ) -> Router {
+    create_signaling_routes_without_health(registry, node_id, media_bridge, auth)
+        .route("/health", get(health_handler))
+        .route("/ready", get(ready_handler))
+}
+
+pub fn create_signaling_routes_without_health(
+    registry: RoomRegistry,
+    node_id: String,
+    media_bridge: Option<Arc<dyn MediaBridge>>,
+    auth: Arc<AuthVerifier>,
+) -> Router {
     let state = SignalState {
         registry,
         node_id,
@@ -42,8 +53,6 @@ pub fn create_signaling_router_with_config(
 
     Router::new()
         .route("/", get(root_handler))
-        .route("/health", get(health_handler))
-        .route("/ready", get(ready_handler))
         .route("/ws", get(ws_upgrade_handler))
         .with_state(state)
 }

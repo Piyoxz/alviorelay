@@ -6,9 +6,6 @@ export interface OpusSdpOptions {
   minPtimeMs?: number;
 }
 
-/**
- * Tunes Opus `a=fmtp` parameters in an SDP offer/answer for low-latency, loss-resilient voice.
- */
 export function optimizeOpusSdp(sdp: string, options: OpusSdpOptions = {}): string {
   const {
     fec = true,
@@ -86,14 +83,10 @@ export function optimizeOpusSdp(sdp: string, options: OpusSdpOptions = {}): stri
   return lines.join(lineEnding);
 }
 
-/**
- * Returns standard 3-tier simulcast encodings (`q`, `h`, `f`) or a single full-quality encoding.
- */
 export function buildSimulcastEncodings(enabled: boolean): RTCRtpEncodingParameters[] {
   if (!enabled) {
     return [
       {
-        rid: 'f',
         active: true,
         maxBitrate: 1_500_000,
         scaleResolutionDownBy: 1,

@@ -1,8 +1,10 @@
 use crate::auth::{AuthVerifier, VerifiedIdentity};
 use crate::bridge::MediaBridge;
-use crate::registry::{PeerSession, RoomRegistry, RoomSession};
+use crate::registry::{PeerSession, RoomRegistry, RoomSession, PEER_CHANNEL_CAPACITY};
 use alvio_core::{PeerId, RoomId, TrackId};
-use alvio_protocol::{PeerRole, SignalEnvelope, SignalMessage, TrackInfo, WhiteboardOp};
+use alvio_protocol::{
+    PeerRole, PinnedMessageInfo, SignalEnvelope, SignalMessage, TrackInfo, WhiteboardOp,
+};
 use axum::{
     extract::{
         ws::{Message, WebSocket},
@@ -20,6 +22,11 @@ use uuid::Uuid;
 
 const MAX_BREAKOUT_ROOMS: usize = 20;
 const MAX_ENCRYPTED_CIPHERTEXT_LEN: usize = 65_536;
+const MAX_DATA_PAYLOAD_LEN: usize = 65_536;
+const MAX_WHITEBOARD_PAYLOAD_LEN: usize = 32_768;
+const MAX_METADATA_LEN: usize = 4_096;
+const MAX_DEST_PEERS: usize = 256;
+const MAX_PUB_KEY_LEN: usize = 1_024;
 const MAX_ANNOUNCEMENT_LEN: usize = 500;
 
 #[derive(Clone)]
@@ -46,7 +53,7 @@ pub async fn ws_upgrade_handler(
 
 async fn handle_socket(socket: WebSocket, state: SignalState, query_token: Option<String>) {
     let (mut ws_sender, mut ws_receiver) = socket.split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<SignalEnvelope>();
+    let (tx, mut rx) = mpsc::channel::<SignalEnvelope>(PEER_CHANNEL_CAPACITY);
 
     let peer_id = PeerId::new(format!("peer_{}", Uuid::new_v4().simple()));
     info!(peer = %peer_id, "New signaling WebSocket connection established");
@@ -76,9 +83,7 @@ async fn handle_socket(socket: WebSocket, state: SignalState, query_token: Optio
         }
     });
 
-    let mut current_room: Option<Arc<RoomSession>> = None;
-    let mut current_room_id: Option<RoomId> = None;
-    let mut waiting_room: Option<Arc<RoomSession>> = None;
+    let mut peer_session_handle: Option<Arc<PeerSession>> = None;
     let mut peer_name = "Anonymous".to_string();
     let mut auth_identity: Option<VerifiedIdentity> = if let Some(ref tok) = query_token {
         match state.auth.verify_token(Some(tok)) {
@@ -102,23 +107,21 @@ async fn handle_socket(socket: WebSocket, state: SignalState, query_token: Optio
                         &envelope.body,
                         &tx,
                         &state,
-                        &mut current_room,
-                        &mut current_room_id,
-                        &mut waiting_room,
+                        &mut peer_session_handle,
                         &mut auth_identity,
                     )
                     .await;
                 }
                 Err(e) => {
                     warn!(peer = %peer_id, error = %e, "Invalid JSON received from client");
-                    let _ = tx.send(SignalEnvelope::new(SignalMessage::Error {
-                        code: "INVALID_JSON".to_string(),
-                        message: format!("Malformed signaling payload: {e}"),
-                    }));
+                    send_error(
+                        &tx,
+                        "INVALID_JSON",
+                        format!("Malformed signaling payload: {e}"),
+                    );
                 }
             },
             Ok(Message::Ping(payload)) => {
-                let _ = tx.send(SignalEnvelope::new(SignalMessage::Pong));
                 debug!(peer = %peer_id, len = payload.len(), "Received WS Ping");
             }
             Ok(Message::Close(_)) => {
@@ -133,21 +136,47 @@ async fn handle_socket(socket: WebSocket, state: SignalState, query_token: Optio
         }
     }
 
-    if let Some(wait_room) = waiting_room.take() {
-        wait_room.remove_waiting_peer(&peer_id);
-    }
-    if let Some(room) = current_room.take() {
-        room.leave_peer(&peer_id, "disconnected");
-        if room.is_empty() {
-            state.registry.purge_empty_rooms();
-        }
-    }
-    if let (Some(room_id), Some(bridge)) = (current_room_id.take(), state.media_bridge.as_ref()) {
-        bridge.on_peer_left_reason(&room_id, &peer_id, "disconnected");
+    if let Some(session) = peer_session_handle.take() {
+        cleanup_peer_session(&session, &peer_id, &state, "disconnected");
     }
 
     outbound_task.abort();
     info!(peer = %peer_id, "Signaling connection cleanly terminated");
+}
+
+fn cleanup_peer_session(
+    session: &PeerSession,
+    peer_id: &PeerId,
+    state: &SignalState,
+    reason: &str,
+) {
+    if let Some(wait_room) = session.take_waiting_room() {
+        wait_room.remove_waiting_peer(peer_id);
+    }
+    if let Some((room_id, room)) = session.active_room() {
+        room.leave_peer(peer_id, reason);
+        if let Some(bridge) = state.media_bridge.as_ref() {
+            bridge.on_peer_left_reason(&room_id, peer_id, reason);
+        }
+        if room.is_empty() {
+            state.registry.purge_empty_rooms();
+        }
+    }
+}
+
+fn active_room_for(
+    peer_id: &PeerId,
+    session_handle: &Option<Arc<PeerSession>>,
+) -> Option<(RoomId, Arc<RoomSession>)> {
+    let session = session_handle.as_ref()?;
+    if session.is_kicked() {
+        return None;
+    }
+    let (room_id, room) = session.active_room()?;
+    if !room.peers.contains_key(peer_id) {
+        return None;
+    }
+    Some((room_id, room))
 }
 
 fn current_timestamp_ms() -> u64 {
@@ -157,19 +186,14 @@ fn current_timestamp_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn peer_role_in_room(
-    peer_id: &PeerId,
-    room: &RoomSession,
-    auth_identity: &Option<VerifiedIdentity>,
-) -> Option<PeerRole> {
-    if let Some(session) = room.peers.get(peer_id) {
-        return Some(session.value().role());
-    }
-    auth_identity.as_ref().map(|id| id.role)
+fn peer_role_in_room(peer_id: &PeerId, room: &RoomSession) -> Option<PeerRole> {
+    room.peers
+        .get(peer_id)
+        .map(|session| session.value().role())
 }
 
-fn send_error(tx: &mpsc::UnboundedSender<SignalEnvelope>, code: &str, message: impl Into<String>) {
-    let _ = tx.send(SignalEnvelope::new(SignalMessage::Error {
+fn send_error(tx: &mpsc::Sender<SignalEnvelope>, code: &str, message: impl Into<String>) {
+    let _ = tx.try_send(SignalEnvelope::new(SignalMessage::Error {
         code: code.to_string(),
         message: message.into(),
     }));
@@ -180,11 +204,9 @@ async fn handle_client_message(
     peer_id: &PeerId,
     peer_name: &mut String,
     message: &SignalMessage,
-    tx: &mpsc::UnboundedSender<SignalEnvelope>,
+    tx: &mpsc::Sender<SignalEnvelope>,
     state: &SignalState,
-    current_room: &mut Option<Arc<RoomSession>>,
-    current_room_id: &mut Option<RoomId>,
-    waiting_room: &mut Option<Arc<RoomSession>>,
+    session_handle: &mut Option<Arc<PeerSession>>,
     auth_identity: &mut Option<VerifiedIdentity>,
 ) {
     match message {
@@ -205,17 +227,34 @@ async fn handle_client_message(
             peer_name: name,
             metadata,
         } => {
+            if RoomId::try_new_url_safe(room_id.as_str()).is_err() {
+                send_error(
+                    tx,
+                    "INVALID_ROOM_ID",
+                    format!("Invalid room identifier '{room_id}'"),
+                );
+                return;
+            }
+            if metadata
+                .as_deref()
+                .is_some_and(|m| m.len() > MAX_METADATA_LEN)
+            {
+                send_error(tx, "PAYLOAD_TOO_LARGE", "Metadata exceeds 4 KiB limit");
+                return;
+            }
             if state.auth.is_required() {
                 let Some(ref identity) = auth_identity else {
                     send_error(tx, "UNAUTHORIZED", "Valid authentication token is required");
                     return;
                 };
                 if let Some(ref allowed) = identity.allowed_room {
-                    // Allow moving into breakout sub-rooms belonging to the allowed parent room.
-                    let breakout_prefix = format!("{allowed}__bo_");
-                    if room_id.as_str() != allowed
-                        && !room_id.as_str().starts_with(&breakout_prefix)
-                    {
+                    let allowed_match = room_id.as_str() == allowed
+                        || state
+                            .registry
+                            .get(room_id)
+                            .and_then(|r| r.parent_room_id.read().clone())
+                            .is_some_and(|p| p.as_str() == allowed);
+                    if !allowed_match {
                         send_error(
                             tx,
                             "FORBIDDEN_ROOM",
@@ -226,34 +265,26 @@ async fn handle_client_message(
                 }
             }
 
-            // If this socket was waiting in a previous lobby, clear it first.
-            if let Some(prev_wait) = waiting_room.take() {
-                prev_wait.remove_waiting_peer(peer_id);
+            if let Some(prev_session) = session_handle.take() {
+                cleanup_peer_session(&prev_session, peer_id, state, "room_switch");
             }
 
-            // Seamlessly switch rooms (e.g., Main <-> Breakout) over the same WebSocket.
-            if let Some(prev_room) = current_room.take() {
-                prev_room.leave_peer(peer_id, "room_switch");
-                if let (Some(prev_id), Some(bridge)) =
-                    (current_room_id.take(), state.media_bridge.as_ref())
-                {
-                    bridge.on_peer_left_reason(&prev_id, peer_id, "room_switch");
-                }
-                if prev_room.is_empty() {
-                    state.registry.purge_empty_rooms();
-                }
-            }
+            let resolved_name = auth_identity
+                .as_ref()
+                .and_then(|id| id.name.clone())
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| name.trim().chars().take(64).collect());
+            *peer_name = if resolved_name.is_empty() {
+                "Anonymous".to_string()
+            } else {
+                resolved_name
+            };
 
-            *peer_name = name.clone();
             let room = state.registry.get_or_create(room_id);
-
-            let mut assigned_role = auth_identity
+            let assigned_role = auth_identity
                 .as_ref()
                 .map(|id| id.role)
                 .unwrap_or(PeerRole::Participant);
-            if !state.auth.is_required() && !room.has_host() {
-                assigned_role = PeerRole::Host;
-            }
 
             if room.is_locked() && !assigned_role.can_moderate() {
                 send_error(
@@ -266,7 +297,7 @@ async fn handle_client_message(
 
             let peer_session = Arc::new(PeerSession::with_role(
                 peer_id.clone(),
-                name.clone(),
+                peer_name.clone(),
                 metadata.clone(),
                 tx.clone(),
                 assigned_role,
@@ -274,9 +305,10 @@ async fn handle_client_message(
 
             if room.is_lobby_enabled() && !assigned_role.can_moderate() {
                 let info = peer_session.info();
-                room.enqueue_waiting_peer(peer_session);
-                *waiting_room = Some(Arc::clone(&room));
-                let _ = tx.send(SignalEnvelope::new(SignalMessage::WaitingInLobby {
+                peer_session.set_waiting_room(Some(Arc::clone(&room)));
+                room.enqueue_waiting_peer(Arc::clone(&peer_session));
+                *session_handle = Some(peer_session);
+                let _ = tx.try_send(SignalEnvelope::new(SignalMessage::WaitingInLobby {
                     room_id: room_id.clone(),
                     message: "Waiting for host approval to join the room".to_string(),
                 }));
@@ -284,36 +316,22 @@ async fn handle_client_message(
                 return;
             }
 
-            match room.join_peer(peer_session) {
-                Ok(()) => {
-                    info!(peer = %peer_id, name = %name, room = %room_id, role = ?assigned_role, "Peer joined room successfully");
-                    let (peers, active_tracks) = room.get_snapshot();
-
-                    let _ = tx.send(SignalEnvelope::new(SignalMessage::RoomJoined {
-                        room_id: room_id.clone(),
-                        self_peer_id: peer_id.clone(),
-                        peers,
-                        active_tracks,
-                    }));
-
-                    let _ = tx.send(SignalEnvelope::new(SignalMessage::RoomStateUpdated {
-                        locked: room.is_locked(),
-                        lobby_enabled: room.is_lobby_enabled(),
-                    }));
-
-                    if !room.breakout_rooms.is_empty() {
-                        let _ = tx.send(SignalEnvelope::new(SignalMessage::BreakoutRoomsUpdated {
-                            parent_room_id: room_id.clone(),
-                            rooms: state.registry.list_breakout_infos(&room),
-                        }));
-                    }
+            let auto_host = !state.auth.is_required();
+            match room.join_peer_with_auto_host(Arc::clone(&peer_session), auto_host) {
+                Ok(final_role) => {
+                    peer_session.set_active_room(Some(Arc::clone(&room)));
+                    *session_handle = Some(peer_session);
+                    info!(peer = %peer_id, name = %peer_name, room = %room_id, role = ?final_role, "Peer joined room successfully");
+                    send_join_snapshot(peer_id, tx, &room, state);
 
                     if let Some(bridge) = state.media_bridge.as_ref() {
-                        bridge.on_peer_joined_info(room_id, peer_id, name, metadata.as_deref());
+                        bridge.on_peer_joined_info(
+                            room_id,
+                            peer_id,
+                            peer_name,
+                            metadata.as_deref(),
+                        );
                     }
-
-                    *current_room = Some(room);
-                    *current_room_id = Some(room_id.clone());
                 }
                 Err(e) => {
                     warn!(peer = %peer_id, room = %room_id, error = %e, "Failed to join room");
@@ -326,39 +344,52 @@ async fn handle_client_message(
             source,
             layers,
         } => {
-            if let Some(room) = current_room.as_ref() {
-                let track_id = TrackId::new(format!("trk_{}", Uuid::new_v4().simple()));
-                let track = TrackInfo {
-                    id: track_id.clone(),
-                    peer_id: peer_id.clone(),
-                    kind: *kind,
-                    source: source.clone(),
-                    layers: layers.clone(),
-                };
-
-                room.publish_track(track.clone());
-                if let (Some(bridge), Some(room_id)) =
-                    (state.media_bridge.as_ref(), current_room_id.as_ref())
-                {
-                    bridge.on_track_published(room_id, peer_id, &track);
-                }
-
-                let _ = tx.send(SignalEnvelope::new(SignalMessage::TrackPublished { track }));
-                info!(peer = %peer_id, track = %track_id, kind = %kind, "Track published");
-            } else {
-                let _ = tx.send(SignalEnvelope::new(SignalMessage::Error {
-                    code: "NOT_IN_ROOM".to_string(),
-                    message: "Cannot publish track when not in a room".to_string(),
-                }));
+            let Some((room_id, room)) = active_room_for(peer_id, session_handle) else {
+                send_error(tx, "NOT_IN_ROOM", "Cannot publish track when not in a room");
+                return;
+            };
+            if !peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_publish) {
+                send_error(tx, "FORBIDDEN", "Viewers cannot publish media tracks");
+                return;
             }
+            let track_id = TrackId::new(format!("trk_{}", Uuid::new_v4().simple()));
+            let track = TrackInfo {
+                id: track_id.clone(),
+                peer_id: peer_id.clone(),
+                kind: *kind,
+                source: source.chars().take(64).collect(),
+                layers: layers.clone(),
+            };
+
+            room.publish_track(track.clone());
+            if let Some(bridge) = state.media_bridge.as_ref() {
+                bridge.on_track_published(&room_id, peer_id, &track);
+            }
+
+            let _ = tx.try_send(SignalEnvelope::new(SignalMessage::TrackPublished { track }));
+            info!(peer = %peer_id, track = %track_id, kind = %kind, "Track published");
         }
         SignalMessage::UnpublishTrack { track_id } => {
-            if let Some(room) = current_room.as_ref() {
-                room.unpublish_track(track_id);
-                if let (Some(bridge), Some(room_id)) =
-                    (state.media_bridge.as_ref(), current_room_id.as_ref())
-                {
-                    bridge.on_track_unpublished(room_id, peer_id, track_id);
+            let Some((room_id, room)) = active_room_for(peer_id, session_handle) else {
+                send_error(
+                    tx,
+                    "NOT_IN_ROOM",
+                    "Cannot unpublish track when not in a room",
+                );
+                return;
+            };
+            let is_owner = room
+                .tracks
+                .get(track_id)
+                .is_some_and(|t| t.peer_id == *peer_id);
+            let is_mod = peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_moderate);
+            if !is_owner && !is_mod {
+                send_error(tx, "FORBIDDEN", "Cannot unpublish another peer's track");
+                return;
+            }
+            if room.unpublish_track(track_id).is_some() {
+                if let Some(bridge) = state.media_bridge.as_ref() {
+                    bridge.on_track_unpublished(&room_id, peer_id, track_id);
                 }
             }
         }
@@ -366,47 +397,44 @@ async fn handle_client_message(
             track_id,
             preferred_layer,
         } => {
-            if let (Some(bridge), Some(room_id)) =
-                (state.media_bridge.as_ref(), current_room_id.as_ref())
-            {
-                bridge.on_subscribe(room_id, peer_id, track_id, *preferred_layer);
-            }
-        }
-        SignalMessage::Offer { sdp } => {
-            if let Some(room) = current_room.as_ref() {
-                if let (Some(bridge), Some(room_id)) =
-                    (state.media_bridge.as_ref(), current_room_id.as_ref())
-                {
-                    match bridge.on_offer(room_id, peer_id, sdp) {
-                        Ok(Some(answer_sdp)) => {
-                            let _ = tx.send(SignalEnvelope::new(SignalMessage::RemoteAnswer {
-                                sdp: answer_sdp,
-                            }));
-                        }
-                        Ok(None) => {
-                            room.broadcast(
-                                Some(peer_id),
-                                SignalMessage::RemoteOffer { sdp: sdp.clone() },
-                            );
-                        }
-                        Err(e) => {
-                            warn!(peer = %peer_id, room = %room_id, error = %e, "MediaBridge failed to handle SDP offer");
-                            let _ = tx.send(SignalEnvelope::new(SignalMessage::Error {
-                                code: e.code().to_string(),
-                                message: e.to_string(),
-                            }));
-                        }
-                    }
-                } else {
-                    room.broadcast(
-                        Some(peer_id),
-                        SignalMessage::RemoteOffer { sdp: sdp.clone() },
-                    );
+            if let Some((room_id, _)) = active_room_for(peer_id, session_handle) {
+                if let Some(bridge) = state.media_bridge.as_ref() {
+                    bridge.on_subscribe(&room_id, peer_id, track_id, *preferred_layer);
                 }
             }
         }
+        SignalMessage::Offer { sdp } => {
+            let Some((room_id, room)) = active_room_for(peer_id, session_handle) else {
+                send_error(tx, "NOT_IN_ROOM", "Cannot send offer when not in a room");
+                return;
+            };
+            if let Some(bridge) = state.media_bridge.as_ref() {
+                match bridge.on_offer(&room_id, peer_id, sdp) {
+                    Ok(Some(answer_sdp)) => {
+                        let _ = tx.try_send(SignalEnvelope::new(SignalMessage::RemoteAnswer {
+                            sdp: answer_sdp,
+                        }));
+                    }
+                    Ok(None) => {
+                        room.broadcast(
+                            Some(peer_id),
+                            SignalMessage::RemoteOffer { sdp: sdp.clone() },
+                        );
+                    }
+                    Err(e) => {
+                        warn!(peer = %peer_id, room = %room_id, error = %e, "MediaBridge failed to handle SDP offer");
+                        send_error(tx, e.code(), e.to_string());
+                    }
+                }
+            } else {
+                room.broadcast(
+                    Some(peer_id),
+                    SignalMessage::RemoteOffer { sdp: sdp.clone() },
+                );
+            }
+        }
         SignalMessage::Answer { sdp } => {
-            if let Some(room) = current_room.as_ref() {
+            if let Some((_, room)) = active_room_for(peer_id, session_handle) {
                 room.broadcast(
                     Some(peer_id),
                     SignalMessage::RemoteAnswer { sdp: sdp.clone() },
@@ -418,12 +446,10 @@ async fn handle_client_message(
             sdp_mid,
             sdp_mline_index,
         } => {
-            if let Some(room) = current_room.as_ref() {
-                let consumed = if let (Some(bridge), Some(room_id)) =
-                    (state.media_bridge.as_ref(), current_room_id.as_ref())
-                {
+            if let Some((room_id, room)) = active_room_for(peer_id, session_handle) {
+                let consumed = if let Some(bridge) = state.media_bridge.as_ref() {
                     match bridge.on_ice_candidate(
-                        room_id,
+                        &room_id,
                         peer_id,
                         candidate,
                         sdp_mid.as_deref(),
@@ -452,10 +478,10 @@ async fn handle_client_message(
             }
         }
         SignalMessage::LayerSelect { track_id, layer } => {
-            if let (Some(bridge), Some(room_id)) =
-                (state.media_bridge.as_ref(), current_room_id.as_ref())
-            {
-                bridge.on_layer_select(room_id, peer_id, track_id, *layer);
+            if let Some((room_id, _)) = active_room_for(peer_id, session_handle) {
+                if let Some(bridge) = state.media_bridge.as_ref() {
+                    bridge.on_layer_select(&room_id, peer_id, track_id, *layer);
+                }
             }
         }
         SignalMessage::DataMessage {
@@ -463,16 +489,25 @@ async fn handle_client_message(
             payload,
             ..
         } => {
-            if let Some(room) = current_room.as_ref() {
-                room.send_direct_data(peer_id, destination_peer_ids, payload);
+            let Some((_, room)) = active_room_for(peer_id, session_handle) else {
+                return;
+            };
+            if !peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_publish) {
+                send_error(tx, "FORBIDDEN", "Viewers cannot send room data messages");
+                return;
             }
+            if payload.len() > MAX_DATA_PAYLOAD_LEN || destination_peer_ids.len() > MAX_DEST_PEERS {
+                send_error(tx, "PAYLOAD_TOO_LARGE", "Data message exceeds size limit");
+                return;
+            }
+            room.send_direct_data(peer_id, destination_peer_ids, payload);
         }
         SignalMessage::Caption {
             text,
             language,
             is_final,
         } => {
-            if let Some(room) = current_room.as_ref() {
+            if let Some((_, room)) = active_room_for(peer_id, session_handle) {
                 let sanitized_text: String = text.trim().chars().take(500).collect();
                 if !sanitized_text.is_empty() {
                     let trimmed_lang = language.trim();
@@ -500,15 +535,11 @@ async fn handle_client_message(
             target_peer_id,
             reason,
         } => {
-            let Some(room) = current_room.as_ref() else {
+            let Some((room_id, room)) = active_room_for(peer_id, session_handle) else {
                 send_error(tx, "NOT_IN_ROOM", "Cannot kick peer when not in a room");
                 return;
             };
-            let Some(role) = peer_role_in_room(peer_id, room, auth_identity) else {
-                send_error(tx, "FORBIDDEN", "Not authorized to moderate this room");
-                return;
-            };
-            if !role.can_moderate() {
+            if !peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_moderate) {
                 send_error(tx, "FORBIDDEN", "Host or moderator role required");
                 return;
             }
@@ -518,10 +549,8 @@ async fn handle_client_message(
                 .filter(|s| !s.is_empty())
                 .unwrap_or("removed_by_moderator");
             if room.kick_peer(target_peer_id, kick_reason).is_some() {
-                if let (Some(room_id), Some(bridge)) =
-                    (current_room_id.as_ref(), state.media_bridge.as_ref())
-                {
-                    bridge.on_peer_left_reason(room_id, target_peer_id, kick_reason);
+                if let Some(bridge) = state.media_bridge.as_ref() {
+                    bridge.on_peer_left_reason(&room_id, target_peer_id, kick_reason);
                 }
             }
         }
@@ -529,29 +558,28 @@ async fn handle_client_message(
             target_peer_id,
             kind,
         } => {
-            let Some(room) = current_room.as_ref() else {
+            let Some((_, room)) = active_room_for(peer_id, session_handle) else {
                 send_error(tx, "NOT_IN_ROOM", "Cannot mute peer when not in a room");
                 return;
             };
-            if !peer_role_in_room(peer_id, room, auth_identity).is_some_and(PeerRole::can_moderate)
-            {
+            if !peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_moderate) {
                 send_error(tx, "FORBIDDEN", "Host or moderator role required");
                 return;
             }
-            if let Some(target) = room.peers.get(target_peer_id) {
-                target.value().send(SignalMessage::MuteRequested {
+            let target = room.peers.get(target_peer_id).map(|e| e.value().clone());
+            if let Some(target) = target {
+                target.send(SignalMessage::MuteRequested {
                     by_peer_id: peer_id.clone(),
                     kind: *kind,
                 });
             }
         }
         SignalMessage::SetRoomLock { locked } => {
-            let Some(room) = current_room.as_ref() else {
+            let Some((_, room)) = active_room_for(peer_id, session_handle) else {
                 send_error(tx, "NOT_IN_ROOM", "Cannot lock room when not in a room");
                 return;
             };
-            if !peer_role_in_room(peer_id, room, auth_identity).is_some_and(PeerRole::can_moderate)
-            {
+            if !peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_moderate) {
                 send_error(tx, "FORBIDDEN", "Host or moderator role required");
                 return;
             }
@@ -565,12 +593,11 @@ async fn handle_client_message(
             );
         }
         SignalMessage::SetLobbyEnabled { enabled } => {
-            let Some(room) = current_room.as_ref() else {
+            let Some((_, room)) = active_room_for(peer_id, session_handle) else {
                 send_error(tx, "NOT_IN_ROOM", "Cannot update lobby when not in a room");
                 return;
             };
-            if !peer_role_in_room(peer_id, room, auth_identity).is_some_and(PeerRole::can_moderate)
-            {
+            if !peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_moderate) {
                 send_error(tx, "FORBIDDEN", "Host or moderator role required");
                 return;
             }
@@ -584,12 +611,11 @@ async fn handle_client_message(
             );
         }
         SignalMessage::ApproveWaitingPeer { target_peer_id } => {
-            let Some(room) = current_room.as_ref() else {
+            let Some((_, room)) = active_room_for(peer_id, session_handle) else {
                 send_error(tx, "NOT_IN_ROOM", "Cannot approve peer when not in a room");
                 return;
             };
-            if !peer_role_in_room(peer_id, room, auth_identity).is_some_and(PeerRole::can_moderate)
-            {
+            if !peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_moderate) {
                 send_error(tx, "FORBIDDEN", "Host or moderator role required");
                 return;
             }
@@ -598,21 +624,11 @@ async fn handle_client_message(
                 let approved_name = approved.name.clone();
                 let approved_meta = approved.metadata.clone();
                 let approved_tx = approved.tx.clone();
-                match room.join_peer(approved) {
+                match room.join_peer(Arc::clone(&approved)) {
                     Ok(()) => {
-                        let (peers, active_tracks) = room.get_snapshot();
-                        let _ = approved_tx.send(SignalEnvelope::new(SignalMessage::RoomJoined {
-                            room_id: room.id.clone(),
-                            self_peer_id: approved_id.clone(),
-                            peers,
-                            active_tracks,
-                        }));
-                        let _ = approved_tx.send(SignalEnvelope::new(
-                            SignalMessage::RoomStateUpdated {
-                                locked: room.is_locked(),
-                                lobby_enabled: room.is_lobby_enabled(),
-                            },
-                        ));
+                        approved.set_waiting_room(None);
+                        approved.set_active_room(Some(Arc::clone(&room)));
+                        send_join_snapshot(&approved_id, &approved_tx, &room, state);
                         if let Some(bridge) = state.media_bridge.as_ref() {
                             bridge.on_peer_joined_info(
                                 &room.id,
@@ -623,6 +639,7 @@ async fn handle_client_message(
                         }
                     }
                     Err(e) => {
+                        approved.set_waiting_room(None);
                         send_error(&approved_tx, e.code(), e.to_string());
                     }
                 }
@@ -632,16 +649,16 @@ async fn handle_client_message(
             target_peer_id,
             reason,
         } => {
-            let Some(room) = current_room.as_ref() else {
+            let Some((_, room)) = active_room_for(peer_id, session_handle) else {
                 send_error(tx, "NOT_IN_ROOM", "Cannot reject peer when not in a room");
                 return;
             };
-            if !peer_role_in_room(peer_id, room, auth_identity).is_some_and(PeerRole::can_moderate)
-            {
+            if !peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_moderate) {
                 send_error(tx, "FORBIDDEN", "Host or moderator role required");
                 return;
             }
             if let Some(rejected) = room.remove_waiting_peer(target_peer_id) {
+                rejected.set_waiting_room(None);
                 rejected.send(SignalMessage::LobbyRejected {
                     room_id: room.id.clone(),
                     reason: reason
@@ -650,20 +667,52 @@ async fn handle_client_message(
                 });
             }
         }
+        SignalMessage::SendLobbyMessage {
+            target_peer_id,
+            text,
+        } => {
+            let Some((_, room)) = active_room_for(peer_id, session_handle) else {
+                send_error(tx, "NOT_IN_ROOM", "Cannot message lobby outside a room");
+                return;
+            };
+            if !peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_moderate) {
+                send_error(tx, "FORBIDDEN", "Host or moderator role required");
+                return;
+            }
+            let sanitized: String = text.trim().chars().take(MAX_ANNOUNCEMENT_LEN).collect();
+            if sanitized.is_empty() {
+                return;
+            }
+            let msg = SignalMessage::LobbyMessageReceived {
+                from_peer_name: peer_name.clone(),
+                text: sanitized,
+                timestamp_ms: current_timestamp_ms(),
+            };
+            if let Some(target_id) = target_peer_id {
+                if let Some(waiter) = room.waiting_peers.get(target_id) {
+                    waiter.value().send(msg);
+                }
+            } else {
+                for entry in room.waiting_peers.iter() {
+                    entry.value().send(msg.clone());
+                }
+            }
+        }
         SignalMessage::UpdatePeerRole {
             target_peer_id,
             role,
         } => {
-            let Some(room) = current_room.as_ref() else {
+            let Some((_, room)) = active_room_for(peer_id, session_handle) else {
                 send_error(tx, "NOT_IN_ROOM", "Cannot update role when not in a room");
                 return;
             };
-            if peer_role_in_room(peer_id, room, auth_identity) != Some(PeerRole::Host) {
+            if peer_role_in_room(peer_id, &room) != Some(PeerRole::Host) {
                 send_error(tx, "FORBIDDEN", "Host role required to update peer roles");
                 return;
             }
-            if let Some(target) = room.peers.get(target_peer_id) {
-                target.value().set_role(*role);
+            let target = room.peers.get(target_peer_id).map(|e| e.value().clone());
+            if let Some(target) = target {
+                target.set_role(*role);
                 room.broadcast(
                     None,
                     SignalMessage::PeerRoleUpdated {
@@ -674,29 +723,25 @@ async fn handle_client_message(
             }
         }
         SignalMessage::CreateBreakoutRooms { names } => {
-            let Some(room) = current_room.as_ref() else {
+            let Some((room_id, room)) = active_room_for(peer_id, session_handle) else {
                 send_error(tx, "NOT_IN_ROOM", "Cannot create breakouts outside a room");
                 return;
             };
-            if !peer_role_in_room(peer_id, room, auth_identity).is_some_and(PeerRole::can_moderate)
-            {
+            if !peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_moderate) {
                 send_error(tx, "FORBIDDEN", "Host or moderator role required");
                 return;
             }
-            let room_id = room.id.clone();
-            let mut idx = room.breakout_rooms.len();
             for raw_name in names.iter().take(MAX_BREAKOUT_ROOMS) {
                 let name: String = raw_name.trim().chars().take(64).collect();
                 if name.is_empty() || room.breakout_rooms.len() >= MAX_BREAKOUT_ROOMS {
                     continue;
                 }
-                idx += 1;
-                let breakout_id = RoomId::new(format!("{}__bo_{idx}", room_id.as_str()));
+                let breakout_id = room.next_breakout_room_id();
                 state
                     .registry
                     .get_or_create_breakout(&room_id, &breakout_id, &name);
             }
-            let rooms = state.registry.list_breakout_infos(room);
+            let rooms = state.registry.list_breakout_infos(&room);
             room.broadcast(
                 None,
                 SignalMessage::BreakoutRoomsUpdated {
@@ -709,12 +754,11 @@ async fn handle_client_message(
             target_peer_id,
             breakout_room_id,
         } => {
-            let Some(room) = current_room.as_ref() else {
+            let Some((_, room)) = active_room_for(peer_id, session_handle) else {
                 send_error(tx, "NOT_IN_ROOM", "Cannot assign breakout outside a room");
                 return;
             };
-            if !peer_role_in_room(peer_id, room, auth_identity).is_some_and(PeerRole::can_moderate)
-            {
+            if !peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_moderate) {
                 send_error(tx, "FORBIDDEN", "Host or moderator role required");
                 return;
             }
@@ -722,8 +766,9 @@ async fn handle_client_message(
                 send_error(tx, "BREAKOUT_NOT_FOUND", "Breakout room does not exist");
                 return;
             };
-            if let Some(target) = room.peers.get(target_peer_id) {
-                target.value().send(SignalMessage::MoveToRoom {
+            let target = room.peers.get(target_peer_id).map(|e| e.value().clone());
+            if let Some(target) = target {
+                target.send(SignalMessage::MoveToRoom {
                     target_room_id: breakout_room_id.clone(),
                     room_name: bo_name,
                     reason: "assigned_breakout".to_string(),
@@ -731,12 +776,11 @@ async fn handle_client_message(
             }
         }
         SignalMessage::BroadcastToBreakouts { message } => {
-            let Some(room) = current_room.as_ref() else {
+            let Some((_, room)) = active_room_for(peer_id, session_handle) else {
                 send_error(tx, "NOT_IN_ROOM", "Cannot broadcast outside a room");
                 return;
             };
-            if !peer_role_in_room(peer_id, room, auth_identity).is_some_and(PeerRole::can_moderate)
-            {
+            if !peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_moderate) {
                 send_error(tx, "FORBIDDEN", "Host or moderator role required");
                 return;
             }
@@ -762,16 +806,14 @@ async fn handle_client_message(
             }
         }
         SignalMessage::CloseBreakoutRooms => {
-            let Some(room) = current_room.as_ref() else {
+            let Some((parent_id, room)) = active_room_for(peer_id, session_handle) else {
                 send_error(tx, "NOT_IN_ROOM", "Cannot close breakouts outside a room");
                 return;
             };
-            if !peer_role_in_room(peer_id, room, auth_identity).is_some_and(PeerRole::can_moderate)
-            {
+            if !peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_moderate) {
                 send_error(tx, "FORBIDDEN", "Host or moderator role required");
                 return;
             }
-            let parent_id = room.id.clone();
             let bo_ids: Vec<RoomId> = room
                 .breakout_rooms
                 .iter()
@@ -806,31 +848,40 @@ async fn handle_client_message(
             ciphertext_b64,
             sender_pub_key_b64,
         } => {
-            if let Some(room) = current_room.as_ref() {
-                if ciphertext_b64.len() > MAX_ENCRYPTED_CIPHERTEXT_LEN
-                    || key_id.len() > 64
-                    || iv_b64.len() > 128
-                {
-                    send_error(tx, "PAYLOAD_TOO_LARGE", "Encrypted payload exceeds limit");
-                    return;
-                }
-                room.send_encrypted_message(
-                    peer_id,
-                    peer_name,
-                    destination_peer_ids,
-                    key_id,
-                    iv_b64,
-                    ciphertext_b64,
-                    sender_pub_key_b64.as_deref(),
-                    current_timestamp_ms(),
-                );
+            let Some((_, room)) = active_room_for(peer_id, session_handle) else {
+                return;
+            };
+            if !peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_publish) {
+                send_error(tx, "FORBIDDEN", "Viewers cannot send encrypted messages");
+                return;
             }
+            if ciphertext_b64.len() > MAX_ENCRYPTED_CIPHERTEXT_LEN
+                || key_id.len() > 64
+                || iv_b64.len() > 128
+                || destination_peer_ids.len() > MAX_DEST_PEERS
+                || sender_pub_key_b64
+                    .as_deref()
+                    .is_some_and(|k| k.len() > MAX_PUB_KEY_LEN)
+            {
+                send_error(tx, "PAYLOAD_TOO_LARGE", "Encrypted payload exceeds limit");
+                return;
+            }
+            room.send_encrypted_message(
+                peer_id,
+                peer_name,
+                destination_peer_ids,
+                key_id,
+                iv_b64,
+                ciphertext_b64,
+                sender_pub_key_b64.as_deref(),
+                current_timestamp_ms(),
+            );
         }
         SignalMessage::E2eeKeyAnnounce {
             key_id,
             public_key_b64,
         } => {
-            if let Some(room) = current_room.as_ref() {
+            if let Some((_, room)) = active_room_for(peer_id, session_handle) {
                 if key_id.len() > 64 || public_key_b64.len() > 2048 {
                     send_error(tx, "PAYLOAD_TOO_LARGE", "E2EE public key exceeds limit");
                     return;
@@ -850,46 +901,207 @@ async fn handle_client_message(
             kind,
             payload,
         } => {
-            if let Some(room) = current_room.as_ref() {
-                let op = WhiteboardOp {
-                    id: op_id.trim().chars().take(64).collect(),
-                    peer_id: peer_id.clone(),
-                    kind: kind.trim().chars().take(32).collect(),
-                    payload: payload.clone(),
-                    timestamp_ms: current_timestamp_ms(),
-                };
-                if room.record_whiteboard_op(op.clone()) {
-                    room.broadcast(Some(peer_id), SignalMessage::WhiteboardEvent { op });
-                }
+            let Some((_, room)) = active_room_for(peer_id, session_handle) else {
+                return;
+            };
+            if !peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_publish) {
+                send_error(tx, "FORBIDDEN", "Viewers cannot edit the whiteboard");
+                return;
+            }
+            let encoded_len = serde_json::to_string(payload).map_or(usize::MAX, |s| s.len());
+            if encoded_len > MAX_WHITEBOARD_PAYLOAD_LEN {
+                send_error(
+                    tx,
+                    "PAYLOAD_TOO_LARGE",
+                    "Whiteboard op exceeds 32 KiB limit",
+                );
+                return;
+            }
+            let op = WhiteboardOp {
+                id: op_id.trim().chars().take(64).collect(),
+                peer_id: peer_id.clone(),
+                kind: kind.trim().chars().take(32).collect(),
+                payload: payload.clone(),
+                timestamp_ms: current_timestamp_ms(),
+            };
+            if room.record_whiteboard_op(op.clone()) {
+                room.broadcast(Some(peer_id), SignalMessage::WhiteboardEvent { op });
             }
         }
         SignalMessage::WhiteboardSyncRequest => {
-            if let Some(room) = current_room.as_ref() {
+            if let Some((_, room)) = active_room_for(peer_id, session_handle) {
                 let ops = room.whiteboard_snapshot();
-                let _ = tx.send(SignalEnvelope::new(SignalMessage::WhiteboardSnapshot {
+                let _ = tx.try_send(SignalEnvelope::new(SignalMessage::WhiteboardSnapshot {
                     ops,
                 }));
             }
         }
-        SignalMessage::Leave => {
-            if let Some(wait_room) = waiting_room.take() {
-                wait_room.remove_waiting_peer(peer_id);
+        SignalMessage::CreatePoll { question, options } => {
+            let Some((_, room)) = active_room_for(peer_id, session_handle) else {
+                send_error(tx, "NOT_IN_ROOM", "Cannot create poll outside a room");
+                return;
+            };
+            if !peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_publish) {
+                send_error(tx, "FORBIDDEN", "Viewers cannot create polls");
+                return;
             }
-            if let Some(room) = current_room.take() {
-                room.leave_peer(peer_id, "voluntary_leave");
-                if room.is_empty() {
-                    state.registry.purge_empty_rooms();
+            match room.create_poll(peer_id, peer_name, question, options) {
+                Ok(poll) => room.broadcast(None, SignalMessage::PollCreated { poll }),
+                Err(e) => send_error(tx, e.code(), e.to_string()),
+            }
+        }
+        SignalMessage::VotePoll {
+            poll_id,
+            option_index,
+        } => {
+            let Some((_, room)) = active_room_for(peer_id, session_handle) else {
+                send_error(tx, "NOT_IN_ROOM", "Cannot vote outside a room");
+                return;
+            };
+            match room.vote_poll(poll_id, peer_id, *option_index) {
+                Ok(poll) => room.broadcast(None, SignalMessage::PollUpdated { poll }),
+                Err(e) => send_error(tx, e.code(), e.to_string()),
+            }
+        }
+        SignalMessage::ClosePoll { poll_id } => {
+            let Some((_, room)) = active_room_for(peer_id, session_handle) else {
+                send_error(tx, "NOT_IN_ROOM", "Cannot close poll outside a room");
+                return;
+            };
+            let is_mod = peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_moderate);
+            match room.close_poll(poll_id, peer_id, is_mod) {
+                Ok(true) => room.broadcast(
+                    None,
+                    SignalMessage::PollClosed {
+                        poll_id: poll_id.clone(),
+                    },
+                ),
+                Ok(false) => {}
+                Err(e) => send_error(tx, e.code(), e.to_string()),
+            }
+        }
+        SignalMessage::PollsSyncRequest => {
+            if let Some((_, room)) = active_room_for(peer_id, session_handle) {
+                let _ = tx.try_send(SignalEnvelope::new(SignalMessage::PollsSnapshot {
+                    polls: room.polls_snapshot(),
+                }));
+            }
+        }
+        SignalMessage::SetSpotlight {
+            peer_id: target_peer_id,
+        } => {
+            let Some((_, room)) = active_room_for(peer_id, session_handle) else {
+                send_error(tx, "NOT_IN_ROOM", "Cannot set spotlight outside a room");
+                return;
+            };
+            if !peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_moderate) {
+                send_error(tx, "FORBIDDEN", "Host or moderator role required");
+                return;
+            }
+            if let Some(ref target) = target_peer_id {
+                if !room.peers.contains_key(target) {
+                    send_error(tx, "PEER_NOT_FOUND", "Target peer is not in this room");
+                    return;
                 }
             }
-            if let (Some(room_id), Some(bridge)) =
-                (current_room_id.take(), state.media_bridge.as_ref())
-            {
-                bridge.on_peer_left_reason(&room_id, peer_id, "voluntary_leave");
+            room.set_spotlight(target_peer_id.clone());
+            room.broadcast(
+                None,
+                SignalMessage::SpotlightUpdated {
+                    peer_id: target_peer_id.clone(),
+                    by_peer_id: peer_id.clone(),
+                },
+            );
+        }
+        SignalMessage::PinMessage { text } => {
+            let Some((_, room)) = active_room_for(peer_id, session_handle) else {
+                send_error(tx, "NOT_IN_ROOM", "Cannot pin message outside a room");
+                return;
+            };
+            if !peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_moderate) {
+                send_error(tx, "FORBIDDEN", "Host or moderator role required");
+                return;
+            }
+            let sanitized: String = text.trim().chars().take(MAX_ANNOUNCEMENT_LEN).collect();
+            if sanitized.is_empty() {
+                return;
+            }
+            let pinned = PinnedMessageInfo {
+                text: sanitized,
+                pinned_by_peer_id: peer_id.clone(),
+                pinned_by_name: peer_name.clone(),
+                timestamp_ms: current_timestamp_ms(),
+            };
+            room.set_pinned_message(Some(pinned.clone()));
+            room.broadcast(
+                None,
+                SignalMessage::PinnedMessageUpdated {
+                    message: Some(pinned),
+                },
+            );
+        }
+        SignalMessage::UnpinMessage => {
+            let Some((_, room)) = active_room_for(peer_id, session_handle) else {
+                send_error(tx, "NOT_IN_ROOM", "Cannot unpin message outside a room");
+                return;
+            };
+            if !peer_role_in_room(peer_id, &room).is_some_and(PeerRole::can_moderate) {
+                send_error(tx, "FORBIDDEN", "Host or moderator role required");
+                return;
+            }
+            room.set_pinned_message(None);
+            room.broadcast(None, SignalMessage::PinnedMessageUpdated { message: None });
+        }
+        SignalMessage::Leave => {
+            if let Some(session) = session_handle.take() {
+                cleanup_peer_session(&session, peer_id, state, "voluntary_leave");
             }
         }
         SignalMessage::Ping => {
-            let _ = tx.send(SignalEnvelope::new(SignalMessage::Pong));
+            let _ = tx.try_send(SignalEnvelope::new(SignalMessage::Pong));
         }
-        _ => {}
+        _ => {
+            debug!(peer = %peer_id, "Ignored server-to-client message sent by client");
+        }
+    }
+}
+
+fn send_join_snapshot(
+    peer_id: &PeerId,
+    tx: &mpsc::Sender<SignalEnvelope>,
+    room: &RoomSession,
+    state: &SignalState,
+) {
+    let (peers, active_tracks) = room.get_snapshot();
+    let _ = tx.try_send(SignalEnvelope::new(SignalMessage::RoomJoined {
+        room_id: room.id.clone(),
+        self_peer_id: peer_id.clone(),
+        peers,
+        active_tracks,
+    }));
+    let _ = tx.try_send(SignalEnvelope::new(SignalMessage::RoomStateUpdated {
+        locked: room.is_locked(),
+        lobby_enabled: room.is_lobby_enabled(),
+    }));
+    if !room.breakout_rooms.is_empty() {
+        let _ = tx.try_send(SignalEnvelope::new(SignalMessage::BreakoutRoomsUpdated {
+            parent_room_id: room.id.clone(),
+            rooms: state.registry.list_breakout_infos(room),
+        }));
+    }
+    if let Some(pinned) = room.pinned_message() {
+        let _ = tx.try_send(SignalEnvelope::new(SignalMessage::PinnedMessageUpdated {
+            message: Some(pinned),
+        }));
+    }
+    if let Some(spot) = room.spotlight() {
+        let _ = tx.try_send(SignalEnvelope::new(SignalMessage::SpotlightUpdated {
+            peer_id: Some(spot),
+            by_peer_id: peer_id.clone(),
+        }));
+    }
+    let polls = room.polls_snapshot();
+    if !polls.is_empty() {
+        let _ = tx.try_send(SignalEnvelope::new(SignalMessage::PollsSnapshot { polls }));
     }
 }

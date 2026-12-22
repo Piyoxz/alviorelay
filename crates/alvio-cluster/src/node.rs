@@ -60,7 +60,10 @@ impl ClusterNode {
 
     /// Determines if this node is eligible to host a newly created room.
     pub fn is_available(&self) -> bool {
-        *self.status.read() == NodeStatus::Active
+        let last = self.last_heartbeat.load(Ordering::Relaxed);
+        let stale = current_timestamp().saturating_sub(last) > 60;
+        !stale
+            && *self.status.read() == NodeStatus::Active
             && self.active_rooms.load(Ordering::Relaxed) < self.max_rooms
     }
 
@@ -106,11 +109,9 @@ mod tests {
         assert_eq!(node.status(), NodeStatus::Active);
         assert_eq!(node.load_factor(), 0.0);
 
-        // Simulate room additions
         node.active_rooms.store(50, Ordering::Relaxed);
         assert_eq!(node.load_factor(), 0.5);
 
-        // Drain node
         node.set_status(NodeStatus::Draining);
         assert_eq!(node.status(), NodeStatus::Draining);
         assert!(

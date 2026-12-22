@@ -101,7 +101,6 @@ async fn test_whip_authentication_verification() {
 
     let sdp_offer = create_valid_client_sdp_offer();
 
-    // 1. Missing Authorization header -> 401
     let req_unauth = Request::builder()
         .method("POST")
         .uri("/live-stream-auth")
@@ -112,7 +111,6 @@ async fn test_whip_authentication_verification() {
     let resp_unauth = router.clone().oneshot(req_unauth).await.unwrap();
     assert_eq!(resp_unauth.status(), StatusCode::UNAUTHORIZED);
 
-    // 2. Correct Authorization header -> 201 Created
     let req_auth = Request::builder()
         .method("POST")
         .uri("/live-stream-auth")
@@ -135,7 +133,6 @@ async fn test_whip_full_lifecycle() {
 
     let client_sdp = create_valid_client_sdp_offer();
 
-    // 1. Ingest SDP Offer via POST
     let post_req = Request::builder()
         .method("POST")
         .uri("/obs-broadcast-room")
@@ -158,18 +155,15 @@ async fn test_whip_full_lifecycle() {
     assert!(post_resp.headers().contains_key(header::LINK));
     assert!(post_resp.headers().contains_key(header::ETAG));
 
-    // Read SDP Answer body
     let body_bytes = post_resp.into_body().collect().await.unwrap().to_bytes();
     let sdp_answer = String::from_utf8(body_bytes.to_vec()).unwrap();
     assert!(sdp_answer.contains("v=0"), "SDP answer must contain v=0");
 
     assert_eq!(whip_reg.active_count(), 1);
 
-    // Extract resource_id from Location path: /whip/resource/{resource_id}
     let resource_id = location.strip_prefix("/whip/resource/").unwrap();
     let resource_uri = format!("/resource/{}", resource_id);
 
-    // 2. Send Trickle ICE Candidate via PATCH
     let patch_req = Request::builder()
         .method("PATCH")
         .uri(&resource_uri)
@@ -185,7 +179,6 @@ async fn test_whip_full_lifecycle() {
     let session = whip_reg.get(resource_id).unwrap();
     assert_eq!(session.candidate_count(), 1);
 
-    // 3. Terminate publisher stream via DELETE
     let delete_req = Request::builder()
         .method("DELETE")
         .uri(&resource_uri)
@@ -196,7 +189,6 @@ async fn test_whip_full_lifecycle() {
     assert_eq!(delete_resp.status(), StatusCode::NO_CONTENT);
     assert_eq!(whip_reg.active_count(), 0);
 
-    // 4. Repeated DELETE returns 404 Not Found
     let repeat_delete_req = Request::builder()
         .method("DELETE")
         .uri(&resource_uri)
@@ -205,4 +197,73 @@ async fn test_whip_full_lifecycle() {
 
     let repeat_resp = router.oneshot(repeat_delete_req).await.unwrap();
     assert_eq!(repeat_resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn test_whep_viewer_lifecycle_and_auth() {
+    let whep_reg = WhipRegistry::new();
+    let room_reg = RoomRegistry::new(10);
+    let bind_addr: SocketAddr = "127.0.0.1:40010".parse().unwrap();
+    let state = alvio_ingress::WhepState::new(
+        whep_reg.clone(),
+        room_reg,
+        bind_addr,
+        Some("viewer-secret".to_string()),
+    );
+    let router = alvio_ingress::create_whep_router(state);
+
+    let sdp_offer = create_valid_client_sdp_offer();
+
+    let unauth = Request::builder()
+        .method("POST")
+        .uri("/live-room")
+        .header(header::CONTENT_TYPE, "application/sdp")
+        .body(Body::from(sdp_offer.clone()))
+        .unwrap();
+    assert_eq!(
+        router.clone().oneshot(unauth).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let created = Request::builder()
+        .method("POST")
+        .uri("/live-room")
+        .header(header::CONTENT_TYPE, "application/sdp")
+        .header(header::AUTHORIZATION, "Bearer viewer-secret")
+        .body(Body::from(sdp_offer))
+        .unwrap();
+    let resp = router.clone().oneshot(created).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let loc = resp
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(loc.starts_with("/whep/resource/"));
+    let res_id = loc.strip_prefix("/whep/resource/").unwrap();
+    let res_uri = format!("/resource/{res_id}");
+
+    let unauth_del = Request::builder()
+        .method("DELETE")
+        .uri(&res_uri)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        router.clone().oneshot(unauth_del).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let auth_del = Request::builder()
+        .method("DELETE")
+        .uri(&res_uri)
+        .header(header::AUTHORIZATION, "Bearer viewer-secret")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        router.oneshot(auth_del).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(whep_reg.active_count(), 0);
 }

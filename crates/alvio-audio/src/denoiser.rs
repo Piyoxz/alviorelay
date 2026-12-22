@@ -56,12 +56,10 @@ impl RnnoiseDenoiser {
             });
         }
 
-        // nnnoiseless operates on 16-bit PCM amplitude scale [-32768.0, 32767.0].
         for (dst, &src) in self.in_scratch.iter_mut().zip(input.iter()) {
             *dst = (src.clamp(-1.0, 1.0)) * PCM_SCALE;
         }
 
-        // Note: nnnoiseless takes `output` first, `input` second.
         let vad = self
             .state
             .process_frame(&mut self.out_scratch, &self.in_scratch);

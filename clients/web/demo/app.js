@@ -1,6 +1,3 @@
-/**
- * AlvioRelay WebRTC SFU — Web Client & Interactive Integration Showcase
- */
 
 class AlvioDemoApp {
   constructor() {
@@ -23,19 +20,16 @@ class AlvioDemoApp {
   }
 
   initDOMElements() {
-    // Header & Status
     this.statusDot = document.getElementById('statusDot');
     this.statusLabel = document.getElementById('statusLabel');
     this.displayRoomName = document.getElementById('displayRoomName');
     this.peerCountText = document.getElementById('peerCountText');
 
-    // Join Banner Inputs
     this.serverUrlInput = document.getElementById('serverUrlInput');
     this.roomIdInput = document.getElementById('roomIdInput');
     this.peerNameInput = document.getElementById('peerNameInput');
     this.joinRoomBtn = document.getElementById('joinRoomBtn');
 
-    // Video Stage & Tiles
     this.videoGrid = document.getElementById('videoGrid');
     this.localTile = document.getElementById('localTile');
     this.localVideo = document.getElementById('localVideo');
@@ -44,14 +38,12 @@ class AlvioDemoApp {
     this.localTileName = document.getElementById('localTileName');
     this.localMicIndicator = document.getElementById('localMicIndicator');
 
-    // Controls
     this.toggleMicBtn = document.getElementById('toggleMicBtn');
     this.toggleCamBtn = document.getElementById('toggleCamBtn');
     this.shareScreenBtn = document.getElementById('shareScreenBtn');
     this.toggleChatBtn = document.getElementById('toggleChatBtn');
     this.leaveBtn = document.getElementById('leaveBtn');
 
-    // Studio FX / AR Popover
     this.toggleFxBtn = document.getElementById('toggleFxBtn');
     this.fxPopover = document.getElementById('fxPopover');
     this.fxEngineBadge = document.getElementById('fxEngineBadge');
@@ -59,7 +51,6 @@ class AlvioDemoApp {
     this.lowLightToggle = document.getElementById('lowLightToggle');
     this.customBgInput = document.getElementById('customBgInput');
 
-    // RNNoise Audio Studio Popover
     this.toggleAudioStudioBtn = document.getElementById('toggleAudioStudioBtn');
     this.audioStudioPopover = document.getElementById('audioStudioPopover');
     this.audioEngineBadge = document.getElementById('audioEngineBadge');
@@ -68,7 +59,6 @@ class AlvioDemoApp {
     this.audioVuFill = document.getElementById('audioVuFill');
     this.audioVadBadge = document.getElementById('audioVadBadge');
 
-    // Live Subtitles (CC) & Transcript
     this.toggleCcBtn = document.getElementById('toggleCcBtn');
     this.captionsPopover = document.getElementById('captionsPopover');
     this.ccEngineBadge = document.getElementById('ccEngineBadge');
@@ -83,7 +73,6 @@ class AlvioDemoApp {
     this.captionLangBadge = document.getElementById('captionLangBadge');
     this.captionText = document.getElementById('captionText');
 
-    // Reactions, Raise Hand & Recording
     this.toggleReactionsBtn = document.getElementById('toggleReactionsBtn');
     this.reactionsPopover = document.getElementById('reactionsPopover');
     this.reactionPickerButtons = document.querySelectorAll('#reactionPicker .reaction-btn');
@@ -94,9 +83,22 @@ class AlvioDemoApp {
     this.recEngineBadge = document.getElementById('recEngineBadge');
     this.recFormatSelect = document.getElementById('recFormatSelect');
     this.recLayoutSelect = document.getElementById('recLayoutSelect');
+    this.recRtmpUrlRow = document.getElementById('recRtmpUrlRow');
+    this.recRtmpUrlInput = document.getElementById('recRtmpUrlInput');
     this.recordActionBtn = document.getElementById('recordActionBtn');
 
-    // Host, Lobby & Breakout Rooms
+    this.togglePollsBtn = document.getElementById('togglePollsBtn');
+    this.pollsPopover = document.getElementById('pollsPopover');
+    this.pollCountBadge = document.getElementById('pollCountBadge');
+    this.pollQuestionInput = document.getElementById('pollQuestionInput');
+    this.pollOptionsInput = document.getElementById('pollOptionsInput');
+    this.createPollBtn = document.getElementById('createPollBtn');
+    this.pollsList = document.getElementById('pollsList');
+
+    this.pinnedBanner = document.getElementById('pinnedBanner');
+    this.pinnedText = document.getElementById('pinnedText');
+    this.unpinMsgBtn = document.getElementById('unpinMsgBtn');
+
     this.toggleHostBtn = document.getElementById('toggleHostBtn');
     this.hostPopover = document.getElementById('hostPopover');
     this.hostRoleBadge = document.getElementById('hostRoleBadge');
@@ -110,7 +112,6 @@ class AlvioDemoApp {
     this.broadcastBreakoutBtn = document.getElementById('broadcastBreakoutBtn');
     this.closeBreakoutsBtn = document.getElementById('closeBreakoutsBtn');
 
-    // Collaborative Whiteboard
     this.toggleWhiteboardBtn = document.getElementById('toggleWhiteboardBtn');
     this.whiteboardModal = document.getElementById('whiteboardModal');
     this.closeWhiteboardBtn = document.getElementById('closeWhiteboardBtn');
@@ -124,13 +125,11 @@ class AlvioDemoApp {
     this.whiteboardCanvas = document.getElementById('whiteboardCanvas');
     this.wbCtx = this.whiteboardCanvas ? this.whiteboardCanvas.getContext('2d') : null;
 
-    // E2EE Chat Bar
     this.e2eeToggle = document.getElementById('e2eeToggle');
     this.e2eePassphraseInput = document.getElementById('e2eePassphraseInput');
     this.e2eeApplyBtn = document.getElementById('e2eeApplyBtn');
     this.e2eeStatusBadge = document.getElementById('e2eeStatusBadge');
 
-    // Chat Drawer
     this.chatDrawer = document.getElementById('chatDrawer');
     this.closeChatBtn = document.getElementById('closeChatBtn');
     this.chatMessages = document.getElementById('chatMessages');
@@ -138,7 +137,6 @@ class AlvioDemoApp {
     this.chatInput = document.getElementById('chatInput');
     this.unreadDot = document.getElementById('unreadDot');
 
-    // Stats HUD
     this.statsHud = document.getElementById('statsHud');
     this.openStatsBtn = document.getElementById('openStatsBtn');
     this.closeStatsHud = document.getElementById('closeStatsHud');
@@ -150,12 +148,16 @@ class AlvioDemoApp {
     this.statCodec = document.getElementById('statCodec');
     this.antiLagModeSelect = document.getElementById('antiLagModeSelect');
 
-    // Live FX & Audio Studio state
     this.fxState = { mode: 'none', lowLight: false, bgImage: null, engine: 'Canvas Offline' };
     this.fxRafId = null;
     this.fxVideo = null;
     this.fxCanvas = null;
     this.fxCtx = null;
+    this.fxTmpCanvas = null;
+    this.fxTmpCtx = null;
+    this.fxMaskCanvas = null;
+    this.fxMaskCtx = null;
+    this.customBgObjectUrl = null;
     this.fxSegmenter = null;
     this.fxSegmenterLoading = false;
     this.fxFps = 30;
@@ -163,10 +165,16 @@ class AlvioDemoApp {
     this.audioHighpass = null;
     this.audioCompressor = null;
     this.audioAnalyser = null;
+    this.vuIntervalId = null;
     this.audioPreset = 'studio';
     this.antiLagMode = 'auto';
+    this.peerRafIds = new Map();
+    this.mockRafId = null;
+    this.demoTimeouts = [];
+    this.polls = [];
+    this.spotlightPeerId = null;
+    this.pinnedMessage = null;
 
-    // Captions, Hand Raise & Recording state
     this.ccEnabled = false;
     this.ccLanguage = 'id-ID';
     this.ccSize = 'md';
@@ -178,7 +186,6 @@ class AlvioDemoApp {
     this.isRecording = false;
     this.recordingSessionId = null;
 
-    // v0.3.0 Host, Lobby, Breakout, E2EE & Whiteboard state
     this.currentRoomId = '';
     this.parentRoomId = '';
     this.peerRole = 'participant';
@@ -198,7 +205,6 @@ class AlvioDemoApp {
     this.wbStart = null;
     this.wbOpSeq = 0;
 
-    // SDK Guide Modal
     this.openGuideBtn = document.getElementById('openGuideBtn');
     this.guideModalBackdrop = document.getElementById('guideModalBackdrop');
     this.closeGuideBtn = document.getElementById('closeGuideBtn');
@@ -216,7 +222,6 @@ class AlvioDemoApp {
     this.closeChatBtn.addEventListener('click', () => this.toggleChatDrawer(false));
     this.leaveBtn.addEventListener('click', () => this.leaveRoom());
 
-    // Studio FX / AR popover
     if (this.toggleFxBtn && this.fxPopover) {
       this.toggleFxBtn.addEventListener('click', () => {
         const opening = this.fxPopover.classList.contains('hidden');
@@ -237,23 +242,31 @@ class AlvioDemoApp {
     if (this.lowLightToggle) {
       this.lowLightToggle.addEventListener('change', () => {
         this.fxState.lowLight = this.lowLightToggle.checked;
-        this.ensureVideoFxPipeline();
+        if (!this.fxState.lowLight && this.fxState.mode === 'none') {
+          this.setVideoFxMode('none');
+        } else {
+          this.ensureVideoFxPipeline();
+        }
       });
     }
     if (this.customBgInput) {
       this.customBgInput.addEventListener('change', (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
+        if (this.customBgObjectUrl) {
+          URL.revokeObjectURL(this.customBgObjectUrl);
+        }
+        const objUrl = URL.createObjectURL(file);
+        this.customBgObjectUrl = objUrl;
         const img = new Image();
         img.onload = () => {
           this.fxState.bgImage = img;
           this.setVideoFxMode('image');
         };
-        img.src = URL.createObjectURL(file);
+        img.src = objUrl;
       });
     }
 
-    // RNNoise Audio Studio popover
     if (this.toggleAudioStudioBtn && this.audioStudioPopover) {
       this.toggleAudioStudioBtn.addEventListener('click', () => {
         const opening = this.audioStudioPopover.classList.contains('hidden');
@@ -306,7 +319,6 @@ class AlvioDemoApp {
       this.exportTxtBtn.addEventListener('click', () => this.downloadTranscript('txt'));
     }
 
-    // Reactions, Raise Hand & Recording
     if (this.toggleReactionsBtn && this.reactionsPopover) {
       this.toggleReactionsBtn.addEventListener('click', () => {
         const opening = this.reactionsPopover.classList.contains('hidden');
@@ -348,6 +360,9 @@ class AlvioDemoApp {
           this.recEngineBadge.textContent =
             fmt === 'webm' && layout === 'single' ? 'Pure Rust' : 'FFmpeg Isolated';
         }
+        if (this.recRtmpUrlRow) {
+          this.recRtmpUrlRow.classList.toggle('hidden', fmt !== 'rtmp');
+        }
       };
       this.recFormatSelect?.addEventListener('change', syncRecBadge);
       this.recLayoutSelect?.addEventListener('change', syncRecBadge);
@@ -356,7 +371,23 @@ class AlvioDemoApp {
       this.recordActionBtn.addEventListener('click', () => void this.toggleRecording());
     }
 
-    // Host, Lobby & Breakout controls
+    if (this.togglePollsBtn && this.pollsPopover) {
+      this.togglePollsBtn.addEventListener('click', () => {
+        const opening = this.pollsPopover.classList.contains('hidden');
+        this.closeAllPopovers();
+        if (opening) {
+          this.pollsPopover.classList.remove('hidden');
+          this.togglePollsBtn.classList.add('active-accent');
+        }
+      });
+    }
+    if (this.createPollBtn) {
+      this.createPollBtn.addEventListener('click', () => this.createPoll());
+    }
+    if (this.unpinMsgBtn) {
+      this.unpinMsgBtn.addEventListener('click', () => this.unpinMessage());
+    }
+
     if (this.toggleHostBtn && this.hostPopover) {
       this.toggleHostBtn.addEventListener('click', () => {
         const opening = this.hostPopover.classList.contains('hidden');
@@ -387,7 +418,6 @@ class AlvioDemoApp {
       this.closeBreakoutsBtn.addEventListener('click', () => this.closeBreakoutRooms());
     }
 
-    // E2EE Chat bar
     if (this.e2eeApplyBtn) {
       this.e2eeApplyBtn.addEventListener('click', () => void this.applyE2eePassphrase());
     }
@@ -401,7 +431,6 @@ class AlvioDemoApp {
       });
     }
 
-    // Collaborative Whiteboard modal & canvas events
     if (this.toggleWhiteboardBtn && this.whiteboardModal) {
       this.toggleWhiteboardBtn.addEventListener('click', () => this.toggleWhiteboardModal());
     }
@@ -454,13 +483,11 @@ class AlvioDemoApp {
       });
     }
 
-    // Chat submit
     this.chatForm.addEventListener('submit', (e) => {
       e.preventDefault();
       void this.sendChatMessage();
     });
 
-    // Stats HUD toggles
     this.openStatsBtn.addEventListener('click', () => {
       this.statsHud.classList.toggle('hidden');
     });
@@ -468,7 +495,6 @@ class AlvioDemoApp {
       this.statsHud.classList.add('hidden');
     });
 
-    // Guide Modal
     this.openGuideBtn.addEventListener('click', () => {
       this.guideModalBackdrop.classList.remove('hidden');
     });
@@ -479,7 +505,6 @@ class AlvioDemoApp {
       this.guideModalBackdrop.classList.add('hidden');
     });
 
-    // Modal Tabs
     this.tabButtons.forEach((btn) => {
       btn.addEventListener('click', () => {
         const targetTab = btn.getAttribute('data-tab');
@@ -491,7 +516,6 @@ class AlvioDemoApp {
       });
     });
 
-    // Name input update initials
     this.peerNameInput.addEventListener('input', () => {
       this.updateUserInitials();
     });
@@ -549,8 +573,9 @@ class AlvioDemoApp {
       ctx.font = '14px Inter, sans-serif';
       ctx.fillText('AlvioRelay WebRTC Local Stream', canvas.width / 2, canvas.height / 2 + 25);
 
-      requestAnimationFrame(draw);
+      this.mockRafId = requestAnimationFrame(draw);
     };
+    if (this.mockRafId) cancelAnimationFrame(this.mockRafId);
     draw();
 
     this.localStream = canvas.captureStream(30);
@@ -671,6 +696,19 @@ class AlvioDemoApp {
     return new Promise((resolve, reject) => {
       let resolved = false;
 
+      if (this.ws) {
+        const prev = this.ws;
+        prev.onopen = null;
+        prev.onmessage = null;
+        prev.onerror = null;
+        prev.onclose = null;
+        try {
+          prev.close();
+        } catch {
+        }
+        this.ws = null;
+      }
+
       try {
         this.ws = new WebSocket(url);
       } catch (e) {
@@ -690,20 +728,15 @@ class AlvioDemoApp {
         this.isConnected = true;
         this.setStatus('connected', 'Terhubung ke Gateway');
 
-        // Send Connect
         this.sendSignal('connect', {
-          client_version: 'alvio-web-demo-0.1.0',
+          client_version: 'alvio-web-demo-0.4.0',
         });
 
-        // Send Join
         this.sendSignal('join', {
           room_id: roomId,
           peer_name: peerName,
         });
 
-        this.isInRoom = true;
-        this.setStatus('connected', `Aktif: ${roomId}`);
-        document.getElementById('joinBanner').classList.add('hidden');
         resolve();
       };
 
@@ -738,15 +771,24 @@ class AlvioDemoApp {
         break;
       case 'room_joined': {
         const joinedRoomId = envelope.payload?.room_id || this.currentRoomId;
+        const switched = this.currentRoomId && this.currentRoomId !== joinedRoomId;
         this.currentRoomId = joinedRoomId;
+        this.isInRoom = true;
+        document.getElementById('joinBanner')?.classList.add('hidden');
         if (!this.parentRoomId && joinedRoomId && !joinedRoomId.includes('__bo_')) {
           this.parentRoomId = joinedRoomId;
+        }
+        if (switched) {
+          this.wbOps = [];
+          this.redrawWhiteboard();
+          this.disableE2ee();
         }
         this.displayRoomName.textContent = joinedRoomId;
         this.setStatus('connected', `Aktif: ${joinedRoomId}`);
         this.selfPeerId = envelope.payload?.self_peer_id || this.selfPeerId;
 
-        // Clear stale tiles when switching between main room and breakout rooms.
+        this.peerRafIds.forEach((id) => cancelAnimationFrame(id));
+        this.peerRafIds.clear();
         this.peers.clear();
         this.videoGrid.querySelectorAll('.video-tile:not(.local-tile)').forEach((t) => t.remove());
 
@@ -759,11 +801,16 @@ class AlvioDemoApp {
         }
         this.updatePeerCounter();
         this.renderBreakoutRooms();
-        this.sendSignal('whiteboard_sync_request', {});
+        this.sendSignal('whiteboard_sync_request');
+        this.sendSignal('polls_sync_request');
         break;
       }
       case 'peer_joined':
         if (envelope.payload?.peer) {
+          if (this.waitingPeers.has(envelope.payload.peer.id)) {
+            this.waitingPeers.delete(envelope.payload.peer.id);
+            this.renderWaitingPeers();
+          }
           this.addRemotePeer(envelope.payload.peer.id, envelope.payload.peer.name);
           this.appendChatMessage('system', `${envelope.payload.peer.name} bergabung ke ruangan`);
         }
@@ -782,6 +829,7 @@ class AlvioDemoApp {
         );
         break;
       case 'waiting_in_lobby':
+        this.isInRoom = false;
         this.setStatus('connecting', `Lobby: ${envelope.payload?.room_id || ''}`);
         this.appendChatMessage('system', envelope.payload?.message || 'Menunggu persetujuan host di ruang tunggu...');
         break;
@@ -853,6 +901,42 @@ class AlvioDemoApp {
           }
         }
         break;
+      case 'poll_created':
+        if (envelope.payload?.poll) {
+          this.upsertPoll(envelope.payload.poll);
+          this.appendChatMessage('system', `Poll baru: ${envelope.payload.poll.question}`);
+        }
+        break;
+      case 'poll_updated':
+        if (envelope.payload?.poll) {
+          this.upsertPoll(envelope.payload.poll);
+        }
+        break;
+      case 'poll_closed':
+        if (envelope.payload?.poll_id) {
+          const target = this.polls.find((p) => p.id === envelope.payload.poll_id);
+          if (target) target.closed = true;
+          this.renderPolls();
+        }
+        break;
+      case 'polls_snapshot':
+        if (Array.isArray(envelope.payload?.polls)) {
+          this.polls = envelope.payload.polls;
+          this.renderPolls();
+        }
+        break;
+      case 'spotlight_updated':
+        this.applySpotlight(envelope.payload?.peer_id || null);
+        break;
+      case 'pinned_message_updated':
+        this.applyPinnedMessage(envelope.payload?.message || null);
+        break;
+      case 'lobby_message_received':
+        this.appendChatMessage(
+          'system',
+          `[Lobby dari ${envelope.payload?.from_peer_name || 'Host'}] ${envelope.payload?.text || ''}`,
+        );
+        break;
       case 'error':
         this.appendChatMessage(
           'system',
@@ -873,7 +957,6 @@ class AlvioDemoApp {
               break;
             }
           } catch {
-            // Fall back to regular chat text below.
           }
         }
         this.appendChatMessage('remote', raw, envelope.payload?.source_peer_id);
@@ -915,8 +998,10 @@ class AlvioDemoApp {
         version: 1,
         id: `msg_${Math.random().toString(36).substring(2, 9)}`,
         type,
-        payload,
       };
+      if (payload !== undefined) {
+        envelope.payload = payload;
+      }
       this.ws.send(JSON.stringify(envelope));
     }
   }
@@ -933,62 +1018,104 @@ class AlvioDemoApp {
 
     this.appendChatMessage('system', `Anda memasuki demo interaktif AlvioRelay SFU di ruangan "${roomId}".`);
 
-    // Add Simulated Remote Participants
-    setTimeout(() => {
+    this.demoTimeouts.push(setTimeout(() => {
+      if (!this.isDemoMode) return;
       this.addRemotePeer('peer-sarah-101', 'Sarah Tan (Singapore)', 'high');
       this.appendChatMessage('remote', 'Halo semuanya! Audio & video lancar via Alvio SFU.', 'Sarah Tan');
-    }, 600);
+    }, 600));
 
-    setTimeout(() => {
+    this.demoTimeouts.push(setTimeout(() => {
+      if (!this.isDemoMode) return;
       this.addRemotePeer('peer-kenji-202', 'Kenji Sato (Tokyo)', 'medium');
-    }, 1400);
+    }, 1400));
 
-    setTimeout(() => {
+    this.demoTimeouts.push(setTimeout(() => {
+      if (!this.isDemoMode) return;
       this.addRemotePeer('peer-alvio-bot', 'Alvio AI Assistant', 'high');
       this.appendChatMessage('remote', 'Latency RTT saat ini: 12ms. Zero frame drop terdeteksi.', 'Alvio AI Assistant');
-    }, 2200);
+    }, 2200));
   }
 
   addRemotePeer(peerId, name, initialLayer = 'high') {
     if (this.peers.has(peerId)) return;
 
-    this.peers.set(peerId, { id: peerId, name, layer: initialLayer });
+    const safeId = String(peerId).replace(/[^a-zA-Z0-9_-]/g, '');
+    const safeName = String(name || 'Peserta');
+    this.peers.set(peerId, { id: peerId, name: safeName, layer: initialLayer });
 
     const tile = document.createElement('div');
     tile.className = 'video-tile';
-    tile.id = `tile-${peerId}`;
+    tile.id = `tile-${safeId}`;
 
-    const initials = name.split(' ').map((n) => n[0]).join('').substring(0, 2).toUpperCase();
+    const initials = safeName.split(' ').filter(Boolean).map((n) => n[0]).join('').substring(0, 2).toUpperCase() || 'P';
+    const resText = initialLayer === 'high' ? '720p' : initialLayer === 'medium' ? '360p' : '180p';
 
-    tile.innerHTML = `
-      <div class="video-wrapper">
-        <canvas id="canvas-${peerId}" width="640" height="360"></canvas>
-        <div class="tile-watermark">Alvio Simulcast Stream</div>
-      </div>
-      <div class="simulcast-controls">
-        <button class="simulcast-btn ${initialLayer === 'high' ? 'active' : ''}" data-layer="high" title="720p HD">High</button>
-        <button class="simulcast-btn ${initialLayer === 'medium' ? 'active' : ''}" data-layer="medium" title="360p SD">Med</button>
-        <button class="simulcast-btn ${initialLayer === 'low' ? 'active' : ''}" data-layer="low" title="180p Low Bandwidth">Low</button>
-      </div>
-      <div class="tile-overlay">
-        <div class="tile-info">
-          <span class="peer-name">${name}</span>
-        </div>
-        <div class="tile-indicators">
-          <div class="mic-status active" title="Mikrofon Aktif">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/>
-            </svg>
-          </div>
-          <div class="layer-badge" id="badge-${peerId}">${initialLayer.toUpperCase()} 720p</div>
-        </div>
-      </div>
-    `;
+    const wrapper = document.createElement('div');
+    wrapper.className = 'video-wrapper';
+    const canvas = document.createElement('canvas');
+    canvas.id = `canvas-${safeId}`;
+    canvas.width = 640;
+    canvas.height = 360;
+    const watermark = document.createElement('div');
+    watermark.className = 'tile-watermark';
+    watermark.textContent = 'Alvio Simulcast Stream';
+    wrapper.appendChild(canvas);
+    wrapper.appendChild(watermark);
+
+    const controls = document.createElement('div');
+    controls.className = 'simulcast-controls';
+    for (const [layer, label, title] of [
+      ['high', 'High', '720p HD'],
+      ['medium', 'Med', '360p SD'],
+      ['low', 'Low', '180p Low Bandwidth'],
+    ]) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `simulcast-btn ${initialLayer === layer ? 'active' : ''}`;
+      btn.setAttribute('data-layer', layer);
+      btn.title = title;
+      btn.textContent = label;
+      controls.appendChild(btn);
+    }
+    const spotBtn = document.createElement('button');
+    spotBtn.type = 'button';
+    spotBtn.className = 'spotlight-btn';
+    spotBtn.title = 'Spotlight Peserta';
+    spotBtn.textContent = 'Pin';
+    spotBtn.addEventListener('click', () => this.toggleSpotlight(peerId));
+    controls.appendChild(spotBtn);
+
+    const overlay = document.createElement('div');
+    overlay.className = 'tile-overlay';
+    const info = document.createElement('div');
+    info.className = 'tile-info';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'peer-name';
+    nameEl.textContent = safeName;
+    info.appendChild(nameEl);
+
+    const indicators = document.createElement('div');
+    indicators.className = 'tile-indicators';
+    const mic = document.createElement('div');
+    mic.className = 'mic-status active';
+    mic.title = 'Mikrofon Aktif';
+    mic.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
+    const badge = document.createElement('div');
+    badge.className = 'layer-badge';
+    badge.id = `badge-${safeId}`;
+    badge.textContent = `${initialLayer.toUpperCase()} ${resText}`;
+    indicators.appendChild(mic);
+    indicators.appendChild(badge);
+    overlay.appendChild(info);
+    overlay.appendChild(indicators);
+
+    tile.appendChild(wrapper);
+    tile.appendChild(controls);
+    tile.appendChild(overlay);
 
     this.videoGrid.appendChild(tile);
-    this.startPeerCanvasAnimation(`canvas-${peerId}`, name, initials);
+    this.startPeerCanvasAnimation(peerId, `canvas-${safeId}`, safeName, initials);
 
-    // Bind simulcast buttons
     const btns = tile.querySelectorAll('.simulcast-btn');
     btns.forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1024,9 +1151,16 @@ class AlvioDemoApp {
   }
 
   removeRemotePeer(peerId) {
-    const tile = document.getElementById(`tile-${peerId}`);
+    const rafId = this.peerRafIds.get(peerId);
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      this.peerRafIds.delete(peerId);
+    }
+    const safeId = String(peerId).replace(/[^a-zA-Z0-9_-]/g, '');
+    const tile = document.getElementById(`tile-${safeId}`);
     if (tile) tile.remove();
     this.peers.delete(peerId);
+    if (this.spotlightPeerId === peerId) this.applySpotlight(null);
     this.updatePeerCounter();
   }
 
@@ -1035,18 +1169,18 @@ class AlvioDemoApp {
     this.peerCountText.textContent = `${total} Peserta`;
   }
 
-  startPeerCanvasAnimation(canvasId, name, initials) {
+  startPeerCanvasAnimation(peerId, canvasId, name, initials) {
     const canvas = document.getElementById(canvasId);
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     let phase = Math.random() * 100;
 
     const render = () => {
+      if (!this.peers.has(peerId)) return;
       phase += 0.02;
       ctx.fillStyle = '#0c1220';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      // Draw subtle wave
       ctx.strokeStyle = 'rgba(0, 229, 255, 0.15)';
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -1057,7 +1191,6 @@ class AlvioDemoApp {
       }
       ctx.stroke();
 
-      // Draw Avatar Circle
       ctx.fillStyle = 'rgba(22, 31, 51, 0.8)';
       ctx.beginPath();
       ctx.arc(canvas.width / 2, canvas.height / 2 - 15, 45, 0, Math.PI * 2);
@@ -1065,19 +1198,18 @@ class AlvioDemoApp {
       ctx.strokeStyle = 'rgba(0, 229, 255, 0.4)';
       ctx.stroke();
 
-      // Draw Initials
       ctx.fillStyle = '#f1f5f9';
       ctx.font = 'bold 24px Outfit, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(initials, canvas.width / 2, canvas.height / 2 - 15);
 
-      // Draw Name
       ctx.fillStyle = '#cbd5e1';
       ctx.font = '14px Inter, sans-serif';
       ctx.fillText(name, canvas.width / 2, canvas.height / 2 + 50);
 
-      requestAnimationFrame(render);
+      const id = requestAnimationFrame(render);
+      this.peerRafIds.set(peerId, id);
     };
     render();
   }
@@ -1087,6 +1219,12 @@ class AlvioDemoApp {
     if (!text) return;
 
     this.chatInput.value = '';
+
+    if (text.startsWith('/pin ')) {
+      const pinned = text.slice(5).trim();
+      if (pinned) this.pinMessage(pinned);
+      return;
+    }
 
     if (this.e2eeEnabled && this.e2eeKey) {
       this.appendChatMessage('you', text, undefined, true);
@@ -1101,7 +1239,6 @@ class AlvioDemoApp {
             sender_pub_key_b64: null,
           });
         } else {
-          // Verify decrypt roundtrip locally in demo mode.
           const roundtrip = await this.decryptE2eeText(encrypted.ivB64, encrypted.ciphertextB64);
           setTimeout(() => {
             this.appendChatMessage('remote', `[Echo terdekripsi] ${roundtrip}`, 'Sarah Tan', true);
@@ -1122,7 +1259,6 @@ class AlvioDemoApp {
         reliable: true,
       });
     } else {
-      // Echo response in demo mode
       setTimeout(() => {
         const replies = [
           'Pesan diterima melalui SCTP Data Channel!',
@@ -1152,7 +1288,6 @@ class AlvioDemoApp {
         <span class="msg-sender">${this.escapeHTML(String(senderName || 'Peserta'))}${lockBadge}</span>
         <div class="msg-bubble">${this.escapeHTML(String(text || ''))}</div>
       `;
-      // Show unread indicator if drawer is closed
       if (this.chatDrawer.classList.contains('hidden')) {
         this.unreadDot.classList.remove('hidden');
       }
@@ -1163,7 +1298,12 @@ class AlvioDemoApp {
   }
 
   escapeHTML(str) {
-    return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   setStatus(state, label) {
@@ -1194,8 +1334,12 @@ class AlvioDemoApp {
         this.audioEngineBadge.textContent = 'WebAudio 48kHz DSP';
       }
 
+      if (this.vuIntervalId) {
+        clearInterval(this.vuIntervalId);
+        this.vuIntervalId = null;
+      }
       const buf = new Float32Array(this.audioAnalyser.fftSize);
-      setInterval(() => {
+      this.vuIntervalId = setInterval(() => {
         if (!this.audioAnalyser || !this.audioVuFill || !this.audioVadBadge) return;
         this.audioAnalyser.getFloatTimeDomainData(buf);
         let sumSq = 0;
@@ -1353,35 +1497,51 @@ class AlvioDemoApp {
       ctx.fillRect(0, 0, w, h);
     }
 
-    // Soft foreground oval cutout fallback (replaced by MediaPipe confidence mask when loaded).
-    const tmp = document.createElement('canvas');
-    tmp.width = w;
-    tmp.height = h;
-    const tctx = tmp.getContext('2d');
+    if (!this.fxTmpCanvas) {
+      this.fxTmpCanvas = document.createElement('canvas');
+      this.fxTmpCtx = this.fxTmpCanvas.getContext('2d');
+    }
+    if (this.fxTmpCanvas.width !== w || this.fxTmpCanvas.height !== h) {
+      this.fxTmpCanvas.width = w;
+      this.fxTmpCanvas.height = h;
+    }
+    const tctx = this.fxTmpCtx;
+    tctx.save();
+    tctx.clearRect(0, 0, w, h);
     tctx.filter = filter;
     tctx.drawImage(this.fxVideo, 0, 0, w, h);
     tctx.globalCompositeOperation = 'destination-in';
 
     let usedMp = false;
     if (this.fxSegmenter) {
+      let res = null;
+      let mask = null;
       try {
-        const res = this.fxSegmenter.segmentForVideo(this.fxVideo, ts);
-        const mask = res?.confidenceMasks?.[0];
+        res = this.fxSegmenter.segmentForVideo(this.fxVideo, ts);
+        mask = res?.confidenceMasks?.[0];
         if (mask) {
           const data = mask.getAsFloat32Array();
-          const imgData = tctx.createImageData(mask.width, mask.height);
+          if (!this.fxMaskCanvas) {
+            this.fxMaskCanvas = document.createElement('canvas');
+            this.fxMaskCtx = this.fxMaskCanvas.getContext('2d');
+          }
+          if (this.fxMaskCanvas.width !== mask.width || this.fxMaskCanvas.height !== mask.height) {
+            this.fxMaskCanvas.width = mask.width;
+            this.fxMaskCanvas.height = mask.height;
+          }
+          const imgData = this.fxMaskCtx.createImageData(mask.width, mask.height);
           for (let i = 0; i < data.length; i++) {
             imgData.data[i * 4 + 3] = Math.round(Math.min(1, Math.max(0, data[i])) * 255);
           }
-          const mcan = document.createElement('canvas');
-          mcan.width = mask.width;
-          mcan.height = mask.height;
-          mcan.getContext('2d').putImageData(imgData, 0, 0);
-          tctx.drawImage(mcan, 0, 0, w, h);
+          this.fxMaskCtx.putImageData(imgData, 0, 0);
+          tctx.drawImage(this.fxMaskCanvas, 0, 0, w, h);
           usedMp = true;
         }
       } catch {
         usedMp = false;
+      } finally {
+        if (mask && typeof mask.close === 'function') mask.close();
+        if (res && typeof res.close === 'function') res.close();
       }
     }
     if (!usedMp) {
@@ -1391,7 +1551,8 @@ class AlvioDemoApp {
       tctx.fillStyle = g;
       tctx.fillRect(0, 0, w, h);
     }
-    ctx.drawImage(tmp, 0, 0, w, h);
+    tctx.restore();
+    ctx.drawImage(this.fxTmpCanvas, 0, 0, w, h);
 
     if (mode === 'ar') {
       ctx.strokeStyle = 'rgba(0, 229, 255, 0.65)';
@@ -1438,6 +1599,18 @@ class AlvioDemoApp {
   leaveRoom() {
     this.stopSpeechRecognition();
     this.stopDemoCaptions();
+    if (this.ccHideTimer) {
+      clearTimeout(this.ccHideTimer);
+      this.ccHideTimer = null;
+    }
+    for (const id of this.demoTimeouts) clearTimeout(id);
+    this.demoTimeouts = [];
+    this.peerRafIds.forEach((id) => cancelAnimationFrame(id));
+    this.peerRafIds.clear();
+    if (this.customBgObjectUrl) {
+      URL.revokeObjectURL(this.customBgObjectUrl);
+      this.customBgObjectUrl = null;
+    }
     if (this.ws) {
       this.ws.close();
       this.ws = null;
@@ -1457,6 +1630,10 @@ class AlvioDemoApp {
     this.lobbyEnabled = false;
     this.waitingPeers.clear();
     this.breakoutRooms = [];
+    this.polls = [];
+    this.renderPolls();
+    this.applySpotlight(null);
+    this.applyPinnedMessage(null);
     this.wbOps = [];
     this.updateLocalRole('participant');
     if (this.hostLockToggle) this.hostLockToggle.checked = false;
@@ -1482,12 +1659,14 @@ class AlvioDemoApp {
     this.captionsPopover?.classList.add('hidden');
     this.reactionsPopover?.classList.add('hidden');
     this.recordPopover?.classList.add('hidden');
+    this.pollsPopover?.classList.add('hidden');
     this.hostPopover?.classList.add('hidden');
     this.toggleFxBtn?.classList.remove('active-accent');
     this.toggleAudioStudioBtn?.classList.remove('active-accent');
     this.toggleCcBtn?.classList.remove('active-accent');
     this.toggleReactionsBtn?.classList.remove('active-accent');
     this.toggleRecordBtn?.classList.remove('active-accent');
+    this.togglePollsBtn?.classList.remove('active-accent');
     this.toggleHostBtn?.classList.remove('active-accent');
   }
 
@@ -1497,6 +1676,10 @@ class AlvioDemoApp {
     if (!this.ccEnabled) {
       this.stopSpeechRecognition();
       this.stopDemoCaptions();
+      if (this.ccHideTimer) {
+        clearTimeout(this.ccHideTimer);
+        this.ccHideTimer = null;
+      }
       this.captionOverlay?.classList.add('hidden');
       return;
     }
@@ -1540,12 +1723,19 @@ class AlvioDemoApp {
         }
       }
     };
+    rec.onerror = (event) => {
+      const code = String(event?.error || '');
+      if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
+        this.ccEnabled = false;
+        if (this.ccEnabledToggle) this.ccEnabledToggle.checked = false;
+        this.stopSpeechRecognition();
+      }
+    };
     rec.onend = () => {
       if (this.ccEnabled && this.ccRecognition === rec) {
         try {
           rec.start();
         } catch {
-          // Ignore rapid restart error.
         }
       }
     };
@@ -1568,7 +1758,6 @@ class AlvioDemoApp {
         rec.onend = null;
         rec.stop();
       } catch {
-        // Ignore stop error.
       }
     }
   }
@@ -1657,9 +1846,15 @@ class AlvioDemoApp {
       };
       content =
         this.ccTranscript
-          .map((e, i) => {
+          .map((e, i, arr) => {
             const start = Math.max(0, e.timestampMs - base);
-            const end = start + 3000;
+            let end = start + 3000;
+            if (i + 1 < arr.length) {
+              const nextStart = Math.max(0, arr[i + 1].timestampMs - base);
+              if (nextStart > start && nextStart < end) {
+                end = Math.max(start + 500, nextStart - 50);
+              }
+            }
             return `${i + 1}\n${fmt(start)} --> ${fmt(end)}\n[${e.peerName}] ${e.text}`;
           })
           .join('\n\n') + '\n';
@@ -1774,7 +1969,12 @@ class AlvioDemoApp {
     const base = this.deriveApiBaseUrl();
     try {
       if (!this.isRecording) {
-        const roomId = this.roomIdInput.value.trim() || 'ruang-utama';
+        const roomId = this.currentRoomId || this.roomIdInput.value.trim() || 'ruang-utama';
+        const rtmpUrl = format === 'rtmp' ? (this.recRtmpUrlInput?.value || '').trim() : undefined;
+        if (format === 'rtmp' && !rtmpUrl) {
+          this.appendChatMessage('system', 'Masukkan URL RTMP (rtmp:// atau rtmps://) terlebih dahulu.');
+          return;
+        }
         const resp = await fetch(`${base}/api/egress/start`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1784,6 +1984,7 @@ class AlvioDemoApp {
             engine,
             layout,
             grid_slots: gridSlots,
+            rtmp_url: rtmpUrl,
           }),
         });
         const data = await resp.json().catch(() => ({}));
@@ -1821,10 +2022,6 @@ class AlvioDemoApp {
       this.appendChatMessage('system', `Error egress API: ${err.message || err}`);
     }
   }
-
-  // =========================================================================
-  // V0.3.0: HOST MODERATION, LOBBY & BREAKOUT ROOMS
-  // =========================================================================
 
   updateLocalRole(role) {
     this.peerRole = role || 'participant';
@@ -1987,12 +2184,182 @@ class AlvioDemoApp {
       this.appendChatMessage('system', 'Mode Demo: Semua breakout room ditutup.');
       return;
     }
-    this.sendSignal('close_breakout_rooms', {});
+    this.sendSignal('close_breakout_rooms');
   }
 
-  // =========================================================================
-  // V0.3.0: ZERO-KNOWLEDGE WEBCRYPTO E2EE CHAT (PBKDF2-SHA256 + AES-256-GCM)
-  // =========================================================================
+  createPoll() {
+    const question = (this.pollQuestionInput?.value || '').trim();
+    const options = (this.pollOptionsInput?.value || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!question || options.length < 2) {
+      this.appendChatMessage('system', 'Poll membutuhkan pertanyaan dan minimal 2 opsi.');
+      return;
+    }
+    this.pollQuestionInput.value = '';
+    this.pollOptionsInput.value = '';
+    if (this.isDemoMode) {
+      const poll = {
+        id: `poll_${Date.now()}`,
+        question,
+        options: options.map((label, index) => ({ index, label, votes: 0 })),
+        created_by_peer_id: this.selfPeerId,
+        created_by_name: this.peerNameInput.value.trim() || 'Anda',
+        closed: false,
+        total_votes: 0,
+        created_at_ms: Date.now(),
+      };
+      this.upsertPoll(poll);
+      return;
+    }
+    this.sendSignal('create_poll', { question, options });
+  }
+
+  upsertPoll(poll) {
+    const idx = this.polls.findIndex((p) => p.id === poll.id);
+    if (idx >= 0) this.polls[idx] = poll;
+    else this.polls.unshift(poll);
+    this.renderPolls();
+  }
+
+  renderPolls() {
+    if (this.pollCountBadge) {
+      this.pollCountBadge.textContent = `${this.polls.length} Poll`;
+    }
+    if (!this.pollsList) return;
+    if (this.polls.length === 0) {
+      this.pollsList.innerHTML = '<div class="host-empty">Belum ada polling aktif di ruangan ini.</div>';
+      return;
+    }
+    this.pollsList.innerHTML = '';
+    for (const poll of this.polls) {
+      const card = document.createElement('div');
+      card.className = 'poll-card';
+      const q = document.createElement('div');
+      q.className = 'poll-question';
+      q.textContent = poll.question;
+      card.appendChild(q);
+      const total = Math.max(0, Number(poll.total_votes || 0));
+      for (const opt of poll.options || []) {
+        const pct = total > 0 ? Math.round(((opt.votes || 0) / total) * 100) : 0;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'poll-option-btn';
+        btn.disabled = Boolean(poll.closed);
+        const bar = document.createElement('div');
+        bar.className = 'poll-option-bar';
+        bar.style.width = `${pct}%`;
+        const lbl = document.createElement('span');
+        lbl.className = 'poll-option-label';
+        lbl.textContent = opt.label;
+        const cnt = document.createElement('span');
+        cnt.className = 'poll-option-count';
+        cnt.textContent = `${opt.votes || 0} (${pct}%)`;
+        btn.appendChild(bar);
+        btn.appendChild(lbl);
+        btn.appendChild(cnt);
+        btn.addEventListener('click', () => {
+          if (poll.closed) return;
+          if (this.isDemoMode) {
+            opt.votes = (opt.votes || 0) + 1;
+            poll.total_votes = (poll.options || []).reduce((acc, o) => acc + (o.votes || 0), 0);
+            this.renderPolls();
+          } else {
+            this.sendSignal('vote_poll', { poll_id: poll.id, option_index: opt.index });
+          }
+        });
+        card.appendChild(btn);
+      }
+      const meta = document.createElement('div');
+      meta.className = 'poll-meta';
+      const info = document.createElement('span');
+      info.textContent = `${total} suara • ${poll.closed ? 'Ditutup' : 'Aktif'}`;
+      meta.appendChild(info);
+      if (!poll.closed) {
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'fx-chip host-danger-btn';
+        closeBtn.textContent = 'Tutup';
+        closeBtn.addEventListener('click', () => {
+          if (this.isDemoMode) {
+            poll.closed = true;
+            this.renderPolls();
+          } else {
+            this.sendSignal('close_poll', { poll_id: poll.id });
+          }
+        });
+        meta.appendChild(closeBtn);
+      }
+      card.appendChild(meta);
+      this.pollsList.appendChild(card);
+    }
+  }
+
+  toggleSpotlight(peerId) {
+    const next = this.spotlightPeerId === peerId ? null : peerId;
+    if (this.isDemoMode) {
+      this.applySpotlight(next);
+    } else {
+      this.sendSignal('set_spotlight', { peer_id: next });
+    }
+  }
+
+  applySpotlight(peerId) {
+    this.spotlightPeerId = peerId || null;
+    document.querySelectorAll('.video-tile').forEach((tile) => {
+      tile.classList.remove('spotlight');
+      tile.querySelector('.spotlight-badge')?.remove();
+      tile.querySelector('.spotlight-btn')?.classList.remove('active');
+    });
+    if (!this.spotlightPeerId) return;
+    const safeId = String(this.spotlightPeerId).replace(/[^a-zA-Z0-9_-]/g, '');
+    const tile =
+      this.spotlightPeerId === this.selfPeerId
+        ? this.localTile
+        : document.getElementById(`tile-${safeId}`);
+    if (tile) {
+      tile.classList.add('spotlight');
+      const badge = document.createElement('div');
+      badge.className = 'spotlight-badge';
+      badge.textContent = 'SPOTLIGHT';
+      tile.appendChild(badge);
+      tile.querySelector('.spotlight-btn')?.classList.add('active');
+    }
+  }
+
+  pinMessage(text) {
+    if (this.isDemoMode) {
+      this.applyPinnedMessage({
+        text,
+        pinned_by_peer_id: this.selfPeerId,
+        pinned_by_name: this.peerNameInput.value.trim() || 'Anda',
+        timestamp_ms: Date.now(),
+      });
+    } else {
+      this.sendSignal('pin_message', { text });
+    }
+  }
+
+  unpinMessage() {
+    if (this.isDemoMode) {
+      this.applyPinnedMessage(null);
+    } else {
+      this.sendSignal('unpin_message');
+    }
+  }
+
+  applyPinnedMessage(message) {
+    this.pinnedMessage = message || null;
+    if (!this.pinnedBanner || !this.pinnedText) return;
+    if (!this.pinnedMessage || !this.pinnedMessage.text) {
+      this.pinnedBanner.classList.add('hidden');
+      this.pinnedText.textContent = '';
+      return;
+    }
+    this.pinnedText.textContent = this.pinnedMessage.text;
+    this.pinnedBanner.classList.remove('hidden');
+  }
 
   bytesToBase64(bytes) {
     let bin = '';
@@ -2117,10 +2484,6 @@ class AlvioDemoApp {
     }
   }
 
-  // =========================================================================
-  // V0.3.0: COLLABORATIVE WHITEBOARD (SYNC + OFFLINE DEMO + PNG EXPORT)
-  // =========================================================================
-
   toggleWhiteboardModal(forceState) {
     if (!this.whiteboardModal) return;
     const opening = forceState !== undefined
@@ -2132,7 +2495,7 @@ class AlvioDemoApp {
     if (opening) {
       this.redrawWhiteboard();
       if (!this.isDemoMode && this.isInRoom) {
-        this.sendSignal('whiteboard_sync_request', {});
+        this.sendSignal('whiteboard_sync_request');
       }
     }
   }
@@ -2318,7 +2681,7 @@ class AlvioDemoApp {
         ctx.strokeRect(p.from[0], p.from[1], p.to[0] - p.from[0], p.to[1] - p.from[1]);
         ctx.restore();
       } else if (op.kind === 'circle' && p.from && p.to) {
-        const r = Math.hypot(p.to[0] - p.from[0], p.to[1] - from[1]);
+        const r = Math.hypot(p.to[0] - p.from[0], p.to[1] - p.from[1]);
         ctx.save();
         ctx.strokeStyle = p.color || '#00e5ff';
         ctx.lineWidth = p.width || 3;
@@ -2345,7 +2708,6 @@ class AlvioDemoApp {
   }
 }
 
-// Inisialisasi saat DOM siap
 window.addEventListener('DOMContentLoaded', () => {
   window.alvioApp = new AlvioDemoApp();
 });

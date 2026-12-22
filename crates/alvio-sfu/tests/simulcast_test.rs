@@ -30,7 +30,6 @@ fn test_simulcast_multi_layer_routing_and_switching() {
     let ssrc_med = 1002;
     let ssrc_high = 1003;
 
-    // 1. Publisher Alice registers multi-layer Simulcast video track
     let mut alice_source = StreamSource::new(
         TrackId::from("alice-cam-simulcast"),
         PeerId::from("alice"),
@@ -44,20 +43,18 @@ fn test_simulcast_multi_layer_routing_and_switching() {
 
     router.register_source(Arc::new(alice_source));
 
-    // 2. Subscriber Bob subscribes to the track, initially targeting High layer
     let bob_ssrc = 7777;
     let bob_sub = Arc::new(StreamConsumer::new(
         "bob-video-consumer".to_string(),
         PeerId::from("bob"),
         bob_ssrc,
-        100, // Bob initial sequence number
+        100,
         StreamLayer::High,
     ));
     router.add_consumer(primary_ssrc, Arc::clone(&bob_sub));
 
     assert_eq!(bob_sub.current_layer(), StreamLayer::High);
 
-    // 3. Alice sends packets on High, Medium, and Low
     let p_high_1 = make_packet(ssrc_high, 10, b"high-frame-1");
     let p_med_1 = make_packet(ssrc_med, 10, b"med-frame-1");
     let p_low_1 = make_packet(ssrc_low, 10, b"low-frame-1");
@@ -66,7 +63,6 @@ fn test_simulcast_multi_layer_routing_and_switching() {
     let fwd_med = router.route_packet(&p_med_1);
     let fwd_low = router.route_packet(&p_low_1);
 
-    // Bob only receives High! Med and Low are gated out
     assert_eq!(fwd_high.len(), 1);
     assert_eq!(fwd_high[0].header.ssrc, bob_ssrc);
     assert_eq!(fwd_high[0].header.sequence_number, 100);
@@ -81,20 +77,17 @@ fn test_simulcast_multi_layer_routing_and_switching() {
         "Low packet must be gated out for High subscriber"
     );
 
-    // Alice sends second High packet
     let p_high_2 = make_packet(ssrc_high, 11, b"high-frame-2");
     let fwd_high_2 = router.route_packet(&p_high_2);
     assert_eq!(fwd_high_2.len(), 1);
     assert_eq!(fwd_high_2[0].header.sequence_number, 101);
 
-    // 4. Bob requests layer switch to Low (e.g. user minimized window / network bandwidth dropped)
     let switch_ok =
         router.switch_consumer_layer(primary_ssrc, "bob-video-consumer", StreamLayer::Low);
     assert!(switch_ok);
     assert_eq!(bob_sub.target_layer(), StreamLayer::Low);
-    assert_eq!(bob_sub.current_layer(), StreamLayer::High); // Still High until Low keyframe!
+    assert_eq!(bob_sub.current_layer(), StreamLayer::High);
 
-    // Alice sends regular (non-keyframe) Low packet
     let p_low_delta = make_packet(ssrc_low, 11, b"low-delta-p-frame");
     let fwd_low_delta = router.route_packet_with_keyframe(&p_low_delta, false);
     assert!(
@@ -102,13 +95,11 @@ fn test_simulcast_multi_layer_routing_and_switching() {
         "Delta frame must not trigger premature layer switch"
     );
 
-    // Alice sends High packet in the meantime: Bob still receives it safely
     let p_high_3 = make_packet(ssrc_high, 12, b"high-frame-3");
     let fwd_high_3 = router.route_packet(&p_high_3);
     assert_eq!(fwd_high_3.len(), 1);
     assert_eq!(fwd_high_3[0].header.sequence_number, 102);
 
-    // Now Alice sends a Low Keyframe (I-frame / IDR)!
     let p_low_keyframe = make_packet(ssrc_low, 12, b"low-keyframe-i-frame");
     let fwd_low_key = router.route_packet_with_keyframe(&p_low_keyframe, true);
     assert_eq!(
@@ -119,14 +110,11 @@ fn test_simulcast_multi_layer_routing_and_switching() {
     assert_eq!(fwd_low_key[0].header.sequence_number, 103);
     assert_eq!(fwd_low_key[0].payload.as_ref(), b"low-keyframe-i-frame");
 
-    // Now layer switch is completed!
     assert_eq!(bob_sub.current_layer(), StreamLayer::Low);
 
-    // Subsequent High packets are now gated out
     let p_high_4 = make_packet(ssrc_high, 13, b"high-frame-4");
     assert!(router.route_packet(&p_high_4).is_empty());
 
-    // Subsequent Low packets are forwarded with continuous sequence numbering
     let p_low_3 = make_packet(ssrc_low, 13, b"low-frame-3");
     let fwd_low_3 = router.route_packet(&p_low_3);
     assert_eq!(fwd_low_3.len(), 1);
@@ -136,18 +124,15 @@ fn test_simulcast_multi_layer_routing_and_switching() {
 #[test]
 fn test_adaptive_bwe_layer_selection_integration() {
     let selector = LayerSelector::default();
-    let bwe = BweController::new(2_000_000); // 2 Mbps initial
+    let bwe = BweController::new(2_000_000);
 
-    // Optimal bandwidth -> High
     let layer = selector.select_layer(bwe.current_state().available_bitrate_bps);
     assert_eq!(layer, StreamLayer::High);
 
-    // Network degradation reported from TWCC -> 600 kbps -> Medium
     bwe.update_estimate(600_000, 0.03, 80);
     let layer = selector.select_layer(bwe.current_state().available_bitrate_bps);
     assert_eq!(layer, StreamLayer::Medium);
 
-    // Heavy congestion -> 180 kbps -> Low
     bwe.update_estimate(180_000, 0.12, 250);
     let layer = selector.select_layer(bwe.current_state().available_bitrate_bps);
     assert_eq!(layer, StreamLayer::Low);

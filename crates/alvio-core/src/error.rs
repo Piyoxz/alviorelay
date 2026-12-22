@@ -330,7 +330,6 @@ mod tests {
         let parsed: ErrorResponse = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, resp);
 
-        // Ensure legacy JSON without `retryable` still deserializes cleanly.
         let legacy = r#"{"error":{"code":"ROOM_NOT_FOUND","message":"Room 'x' not found"}}"#;
         let legacy_parsed: ErrorResponse = serde_json::from_str(legacy).unwrap();
         assert!(!legacy_parsed.error.retryable);

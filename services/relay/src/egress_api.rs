@@ -1,6 +1,7 @@
-//! Opt-in REST API wiring `alvio-egress` (`RecordingManager` + `LiveEgressWorker`) into `alvio-relay`.
+//! Auth-protected REST API wiring `alvio-egress` (`RecordingManager` + `LiveEgressWorker`) into `alvio-relay`.
 
 use crate::media::SfuMediaEngine;
+use crate::rooms_api::require_admin_auth;
 use alvio_core::RoomId;
 use alvio_egress::{
     EgressEngine, EgressLayout, EgressWorkerOptions, LiveEgressWorker, OutputFormat,
@@ -8,15 +9,18 @@ use alvio_egress::{
 };
 use alvio_hooks::{WebhookDispatcher, WebhookEvent};
 use alvio_observe::get_metrics;
+use alvio_signal::AuthVerifier;
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
     response::IntoResponse,
     routing::{get, post},
     Json, Router,
 };
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Component, Path as StdPath};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,6 +33,7 @@ pub struct EgressApiState {
     manager: Arc<RecordingManager>,
     media_engine: SfuMediaEngine,
     webhooks: WebhookDispatcher,
+    auth: Arc<AuthVerifier>,
     workers: Arc<DashMap<String, LiveEgressWorker>>,
     session_rooms: Arc<DashMap<String, RoomId>>,
 }
@@ -40,14 +45,48 @@ impl EgressApiState {
         media_engine: SfuMediaEngine,
         webhooks: WebhookDispatcher,
     ) -> Self {
+        Self::with_auth(
+            enabled,
+            manager,
+            media_engine,
+            webhooks,
+            Arc::new(AuthVerifier::no_auth()),
+        )
+    }
+
+    pub fn with_auth(
+        enabled: bool,
+        manager: Arc<RecordingManager>,
+        media_engine: SfuMediaEngine,
+        webhooks: WebhookDispatcher,
+        auth: Arc<AuthVerifier>,
+    ) -> Self {
         Self {
             enabled,
             manager,
             media_engine,
             webhooks,
+            auth,
             workers: Arc::new(DashMap::new()),
             session_rooms: Arc::new(DashMap::new()),
         }
+    }
+
+    /// Gracefully stops and flushes all active recording workers during server shutdown.
+    pub async fn flush_all(&self) {
+        let ids: Vec<String> = self.workers.iter().map(|e| e.key().clone()).collect();
+        for id in ids {
+            if let Some((_, room_id)) = self.session_rooms.remove(&id) {
+                self.media_engine.detach_egress_tap(&room_id);
+            }
+            let _ = self.manager.stop_recording(&id);
+            if let Some((_, worker)) = self.workers.remove(&id) {
+                if let Err(e) = worker.finish().await {
+                    warn!(session = %id, error = %e, "Failed flushing egress worker during shutdown");
+                }
+            }
+        }
+        get_metrics().recordings_active.store(0, Ordering::Relaxed);
     }
 
     fn emit_webhook(&self, event: WebhookEvent) {
@@ -58,6 +97,35 @@ impl EgressApiState {
             let _ = self.webhooks.dispatch(event);
         }
     }
+}
+
+fn validate_dest_path(path: &str) -> Result<String, &'static str> {
+    if path.is_empty() || path.contains('\0') || path.contains('\\') {
+        return Err("Invalid destination_path");
+    }
+    if path.chars().any(|c| c.is_control()) {
+        return Err("Invalid characters in destination_path");
+    }
+    let mut has_normal = false;
+    for comp in StdPath::new(path).components() {
+        match comp {
+            Component::Normal(_) => has_normal = true,
+            Component::CurDir => continue,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err("destination_path must be a safe relative path without '..'");
+            }
+        }
+    }
+    if !has_normal {
+        return Err("Invalid destination_path");
+    }
+    Ok(path.to_string())
+}
+
+fn validate_rtmp_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    (trimmed.starts_with("rtmp://") || trimmed.starts_with("rtmps://"))
+        && !trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// Request body for `POST /api/egress/start`.
@@ -78,6 +146,8 @@ pub struct StartEgressRequest {
     pub height: Option<u32>,
     #[serde(default)]
     pub destination_path: Option<String>,
+    #[serde(default)]
+    pub rtmp_url: Option<String>,
     #[serde(default = "default_true")]
     pub record_audio: bool,
     #[serde(default = "default_true")]
@@ -123,17 +193,32 @@ pub fn create_egress_router(state: EgressApiState) -> Router {
         .with_state(state)
 }
 
-async fn summary_handler(State(state): State<EgressApiState>) -> impl IntoResponse {
-    Json(EgressSummaryResponse {
-        enabled: state.enabled,
-        active_recordings: state.manager.active_session_count(),
-    })
+async fn summary_handler(
+    State(state): State<EgressApiState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if let Err(err) = require_admin_auth(&state.auth, &headers, &query) {
+        return err;
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!(EgressSummaryResponse {
+            enabled: state.enabled,
+            active_recordings: state.manager.active_session_count(),
+        })),
+    )
 }
 
 async fn start_handler(
     State(state): State<EgressApiState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
     Json(req): Json<StartEgressRequest>,
 ) -> impl IntoResponse {
+    if let Err(err) = require_admin_auth(&state.auth, &headers, &query) {
+        return err;
+    }
     if !state.enabled {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -188,7 +273,7 @@ async fn start_handler(
     let default_fmt = if requested_engine == EgressEngine::NativeWebm {
         "webm"
     } else {
-        "mp4"
+        "webm"
     };
     let format = match req
         .format
@@ -200,14 +285,29 @@ async fn start_handler(
         "mp4" => OutputFormat::Mp4,
         "webm" => OutputFormat::WebM,
         "hls" | "m3u8" => OutputFormat::Hls,
+        "rtmp" | "flv" => OutputFormat::Rtmp,
         other => {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({
-                    "error": format!("Unsupported egress format '{other}': expected mp4, webm, or hls")
+                    "error": format!("Unsupported egress format '{other}': expected webm, mp4, hls, or rtmp")
                 })),
             );
         }
+    };
+
+    let rtmp_url = if format == OutputFormat::Rtmp {
+        let Some(url) = req.rtmp_url.as_deref().filter(|u| validate_rtmp_url(u)) else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "RTMP format requires a valid rtmp:// or rtmps:// rtmp_url"
+                })),
+            );
+        };
+        Some(url.trim().to_string())
+    } else {
+        None
     };
 
     let grid_slots = req.grid_slots.unwrap_or(4).clamp(1, 9);
@@ -230,10 +330,21 @@ async fn start_handler(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let destination_path = req
-        .destination_path
-        .filter(|p| !p.trim().is_empty())
-        .unwrap_or_else(|| format!("{}/{}.{}", room_id.as_str(), stamp, format.extension()));
+    let destination_path = if let Some(ref url) = rtmp_url {
+        url.clone()
+    } else if let Some(raw_dest) = req.destination_path.filter(|p| !p.trim().is_empty()) {
+        match validate_dest_path(raw_dest.trim()) {
+            Ok(safe) => safe,
+            Err(msg) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": msg })),
+                );
+            }
+        }
+    } else {
+        format!("{}/{}.{}", room_id.as_str(), stamp, format.extension())
+    };
 
     let config = RecordingConfig {
         room_id: room_id.clone(),
@@ -293,6 +404,7 @@ async fn start_handler(
             height,
             audio_pt: 111,
             video_pt: 96,
+            rtmp_url,
         },
         rx,
         Arc::clone(state.manager.storage()),
@@ -357,10 +469,12 @@ async fn start_handler(
 
 async fn stop_handler(
     State(state): State<EgressApiState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
     Json(req): Json<StopEgressRequest>,
 ) -> impl IntoResponse {
-    if let Some((_, room_id)) = state.session_rooms.remove(&req.session_id) {
-        state.media_engine.detach_egress_tap(&room_id);
+    if let Err(err) = require_admin_auth(&state.auth, &headers, &query) {
+        return err;
     }
 
     let output = match state.manager.stop_recording(&req.session_id) {
@@ -381,6 +495,10 @@ async fn stop_handler(
         }
     };
 
+    if let Some((_, room_id)) = state.session_rooms.remove(&req.session_id) {
+        state.media_engine.detach_egress_tap(&room_id);
+    }
+
     if let Some((_, worker)) = state.workers.remove(&req.session_id) {
         if let Err(e) = worker.finish().await {
             warn!(session = %req.session_id, error = %e, "LiveEgressWorker finished with error");
@@ -389,6 +507,14 @@ async fn stop_handler(
                 &output.room_id,
                 &e.to_string(),
             ));
+            get_metrics().recordings_active.store(
+                state.manager.active_session_count() as u64,
+                Ordering::Relaxed,
+            );
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            );
         }
     }
 
@@ -410,7 +536,12 @@ async fn stop_handler(
 async fn status_handler(
     State(state): State<EgressApiState>,
     Path(session_id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
+    if let Err(err) = require_admin_auth(&state.auth, &headers, &query) {
+        return err;
+    }
     match state.manager.status(&session_id) {
         Some(status) => (StatusCode::OK, Json(serde_json::json!(status))),
         None => (

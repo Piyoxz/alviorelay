@@ -12,13 +12,11 @@ export interface RtcQualityStats {
     quality: ConnectionQualityGrade;
     timestamp: number;
 }
-/**
- * Computes an estimated Mean Opinion Score (1.0 - 4.5) using a simplified ITU-T G.107 E-Model.
- */
 export declare function computeMosScore(rttMs: number, jitterMs: number, lossRatio: number): number;
 export declare function classifyQuality(mos: number, lossRatio: number): ConnectionQualityGrade;
 export declare class RtcQualityMonitor {
     private timer;
+    private runId;
     private prevTimestamp;
     private prevBytesSent;
     private prevBytesReceived;

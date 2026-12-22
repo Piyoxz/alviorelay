@@ -1,76 +1,65 @@
 # AlvioRelay Documentation Hub
 
-Selamat datang di pusat dokumentasi resmi **AlvioRelay**. Dokumentasi ini dirancang ke dalam **dua jalur (track) terpisah** sesuai dengan peran dan kebutuhan Anda:
+Welcome to the official documentation hub for **AlvioRelay**.
+
+> **Baru mulai (Bahasa Indonesia)?** Langsung buka **[PANDUAN_INDONESIA.md](PANDUAN_INDONESIA.md)**.
+> **New here (English)?** Start with **[GETTING_STARTED.md](GETTING_STARTED.md)**.
 
 ---
 
-## 🧭 Pilih Jalur Anda
+## Start Here
 
-```
-                    ┌───────────────────────────────┐
-                    │      AlvioRelay Hub           │
-                    └───────────────┬───────────────┘
-                                    │
-           ┌────────────────────────┴────────────────────────┐
-           ▼                                                 ▼
-┌───────────────────────────────┐         ┌───────────────────────────────┐
-│   🚀 Jalur Pengguna & Admin   │         │     👨‍💻 Jalur Developer        │
-│    (Orang yang Mau Memakai)   │         │   (Software Engineer / SDK)   │
-├───────────────────────────────┤         ├───────────────────────────────┤
-│ • Cara Jalankan Server (1 mnt)│         │ • Signaling Protocol JSON v1  │
-│ • Panduan Konfigurasi TOML    │         │ • Client SDK Web / Mobile / DS│
-│ • Docker Compose + Grafana    │         │ • SCTP Data Channels API      │
-│ • Pasang Domain & SSL/TLS     │         │ • WHIP Ingest (OBS / FFmpeg)  │
-│ • Firewall & Port Forwarding  │         │ • Webhooks & HMAC Verification│
-│ • Panduan Troubleshooting     │         │ • Arsitektur Crate Internal   │
-└───────────────────────────────┘         └───────────────────────────────┘
-```
-
----
-
-## 🚀 1. Jalur Pengguna & Operator (Self-Hoster)
-*Ditujukan untuk administrator server, DevOps, atau siapapun yang ingin memasang dan menjalankan AlvioRelay tanpa perlu pusing dengan kode internal.*
-
-| Panduan | Deskripsi Singkat |
-| :--- | :--- |
-| **[Panduan Pengguna (User Guide)](user-guide.md)** | **Mulai dari sini!** Penjelasan konsep dasar, cara menjalankan server dalam 60 detik, dan menghubungkan aplikasi pertama Anda. |
-| **[Panduan Deployment Produksi](deployment.md)** | Panduan lengkap pasang di server/VPS: Docker Compose, Systemd service, Caddy/Nginx Reverse Proxy, dan pengaturan Firewall/NAT. |
-| **[Pemantauan & Observability](observability.md)** | Cara memantau server dengan Prometheus dan dashboard visual Grafana bawaan, serta pengecekan health check `/health`. |
-| **[Panduan Troubleshooting & Tuning](troubleshooting.md)** | Solusi praktis jika audio/video tidak muncul, port terblokir firewall, optimasi kernel Linux (`sysctl`), dan diagnosa packet loss. |
-
----
-
-## 👨‍💻 2. Jalur Developer (Software Engineer & Integrator)
-*Ditujukan untuk developer yang ingin mengintegrasikan video/audio call ke dalam aplikasi Web, Android, iOS, Windows, Mac, Flutter, atau React Native.*
-
-### Integrasi Client SDK
-| Platform | Bahasa / Framework | Panduan |
+| Guide | Audience | Summary |
 | :--- | :--- | :--- |
-| **Web (Browser)** | TypeScript / JavaScript (React, Next.js, Vue) | **[Web Client Guide](clients/web.md)** |
-| **Desktop Windows** | C++ / Rust / WinUI / WASAPI | **[Windows Desktop Guide](clients/windows.md)** |
-| **Desktop macOS & Linux** | Swift / Metal / GTK / PipeWire | **[Desktop Unix Guide](clients/desktop-unix.md)** |
-| **Mobile Android** | Kotlin / Android WebRTC / Camera2 | **[Android Guide](clients/android.md)** |
-| **Mobile iOS** | Swift / iOS WebRTC / CallKit | **[iOS Guide](clients/ios.md)** |
-| **Cross-Platform** | Flutter (Dart) | **[Flutter Guide](clients/flutter.md)** |
-| **Cross-Platform** | React Native (iOS & Android) | **[React Native Guide](clients/react-native.md)** |
-
-### Spesifikasi Protokol & Fitur Backend
-| Dokumen | Deskripsi |
-| :--- | :--- |
-| **[Signaling Protocol Specification](protocol-spec.md)** | Spesifikasi lengkap skema JSON v1 WebSocket (`join`, `offer`, `answer`, `candidate`, dll). |
-| **[SCTP Data Channels Guide](data-channels.md)** | Pengiriman data instan Reliable & Unreliable (chat, kursor bersama, telemetry, game sync). |
-| **[WHIP Ingestion Guide](whip-guide.md)** | Cara streaming langsung dari OBS Studio atau FFmpeg ke room via endpoint HTTP POST `/whip/{room_id}`. |
-| **[Webhooks & Security Guide](webhooks-guide.md)** | Menerima event server ke backend Anda dengan verifikasi tanda tangan HMAC-SHA256 (`Alvio-Signature`). |
-| **[Arsitektur Internal AlvioRelay](architecture.md)** | Desain deep-dive Sans-I/O `str0m`, zero-allocation RTP router, dan isolasi proses rekaman. |
-| **[Status Fitur & Roadmap](status.md)** | Matriks kelengkapan fitur dari Phase 0 hingga Phase 15. |
+| **[GETTING_STARTED.md](GETTING_STARTED.md)** | Everyone | Zero-to-live: run `alvio-relay`, run `doctor`, demo UI, Web SDK, JWT, recording, WHIP/WHEP |
+| **[PANDUAN_INDONESIA.md](PANDUAN_INDONESIA.md)** | Pemula / Indonesia | Panduan lengkap berbahasa Indonesia (termasuk beda `alvio-core` vs `alvio-relay`) |
+| **[CRATES_GUIDE.md](CRATES_GUIDE.md)** | Rust Developers | Decision tree & working examples for all 14 Cargo workspace crates |
+| **[API_REFERENCE.md](API_REFERENCE.md)** | Integrators | Complete CLI, REST (`/api/*`), WHIP/WHEP, and WebSocket `SignalMessage` reference |
 
 ---
 
-## 🧪 Demo Interaktif Web Client
-AlvioRelay dilengkapi dengan aplikasi demo web yang siap dicoba langsung di browser Anda:
+## Self-Hosting & Operations
+
+| Guide | Summary |
+| :--- | :--- |
+| **[user-guide.md](user-guide.md)** | Non-technical self-hosting overview (Bahasa Indonesia) |
+| **[deployment.md](deployment.md)** | Docker Compose, systemd, Caddy/Nginx TLS, firewall & NAT |
+| **[observability.md](observability.md)** | Exact Prometheus `/metrics`, Grafana dashboard, `/health`, `/ready`, alerts |
+| **[troubleshooting.md](troubleshooting.md)** | `alvio-relay doctor`, Linux `sysctl` UDP tuning, ICE/NAT & WebSocket debugging |
+
+---
+
+## Protocols, Media & Security
+
+| Guide | Summary |
+| :--- | :--- |
+| **[protocol-spec.md](protocol-spec.md)** | JSON v1 WebSocket signaling envelope, all C→S and S→C messages |
+| **[data-channels.md](data-channels.md)** | Messaging (`data_message`, reliable/unreliable), reactions, raise hand, E2EE chat |
+| **[whip-guide.md](whip-guide.md)** | OBS/FFmpeg WHIP ingest (`/whip/*`) & sub-second WHEP playback (`/whep/*`) |
+| **[webhooks-guide.md](webhooks-guide.md)** | Async events, `Alvio-Signature` (`sha256=HMAC("{ts}.{body}")`), replay defense |
+| **[architecture.md](architecture.md)** | Control plane, Sans-I/O `str0m` hot path, hybrid egress, SVC, multi-node `RoomPipe` |
+| **[status.md](status.md)** | Complete v0.4.0 feature matrix |
+
+---
+
+## Client SDK Guides
+
+| Platform | Guide |
+| :--- | :--- |
+| **Web (TypeScript / JS)** | **[clients/web.md](clients/web.md)** |
+| **Windows Desktop** | **[clients/windows.md](clients/windows.md)** |
+| **macOS & Linux Desktop** | **[clients/desktop-unix.md](clients/desktop-unix.md)** |
+| **Android** | **[clients/android.md](clients/android.md)** |
+| **iOS** | **[clients/ios.md](clients/ios.md)** |
+| **Flutter** | **[clients/flutter.md](clients/flutter.md)** |
+| **React Native** | **[clients/react-native.md](clients/react-native.md)** |
+
+---
+
+## Try the Interactive Web Demo
+
 ```bash
-# Buka demo di folder clients/web/demo
 python -m http.server 3000 --directory clients/web/demo
-# Akses melalui browser: http://localhost:3000
 ```
-Demo ini menampilkan webcam lokal, simulcast switcher, audio visualizer, chat interaktif via SCTP Data Channel, dan HUD status latensi real-time.
+
+Open `http://localhost:3000`. It connects to `ws://localhost:7880/ws` if `alvio-relay` is running, or falls back to Interactive Demo Mode automatically.

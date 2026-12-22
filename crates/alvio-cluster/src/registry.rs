@@ -27,14 +27,17 @@ impl ClusterRegistry {
 
     /// Adds a node into the cluster topology.
     pub fn register(&self, node: ClusterNode) -> ClusterResult<Arc<ClusterNode>> {
-        if self.nodes.contains_key(&node.id) {
-            return Err(ClusterError::AlreadyRegistered(node.id));
-        }
-
         let node_id = node.id.clone();
-        let arc_node = Arc::new(node);
-        self.nodes.insert(node_id, Arc::clone(&arc_node));
-        Ok(arc_node)
+        match self.nodes.entry(node_id.clone()) {
+            dashmap::mapref::entry::Entry::Occupied(_) => {
+                Err(ClusterError::AlreadyRegistered(node_id))
+            }
+            dashmap::mapref::entry::Entry::Vacant(slot) => {
+                let arc_node = Arc::new(node);
+                slot.insert(Arc::clone(&arc_node));
+                Ok(arc_node)
+            }
+        }
     }
 
     /// Removes a node from the cluster.
@@ -100,7 +103,6 @@ mod tests {
         let authoritative = registry.locate_authoritative_node(&room).unwrap();
         assert!(authoritative.id == "node-alpha" || authoritative.id == "node-beta");
 
-        // Unregister node
         let removed = registry.unregister("node-alpha").unwrap();
         assert_eq!(removed.id, "node-alpha");
         assert_eq!(registry.node_count(), 1);

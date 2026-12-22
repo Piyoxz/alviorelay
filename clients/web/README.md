@@ -1,75 +1,79 @@
-# @alviorelay/client
+# @alviorelay/client (`0.4.0`)
 
 > **Official TypeScript & JavaScript Web Client SDK for AlvioRelay WebRTC SFU.**
 
-[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](../../LICENSE-MIT)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-MIT)
 
-`@alviorelay/client` provides an ergonomic, promise-based API for integrating real-time audio, video, screen sharing, and SCTP Data Channels into modern web applications (React, Next.js, Vue, Svelte, Angular, Vanilla JS).
+Lightweight browser SDK with zero heavy runtime dependencies, built for Chrome, Edge, Firefox, and Safari.
 
----
+Full guide: **[docs/clients/web.md](https://github.com/Piyoxz/alviorelay/blob/main/docs/clients/web.md)** • Bahasa Indonesia: **[docs/PANDUAN_INDONESIA.md](https://github.com/Piyoxz/alviorelay/blob/main/docs/PANDUAN_INDONESIA.md)**.
 
-## Features
-
-- **One-Line Publishing**: Automatic camera and microphone capture via `publishTrack`.
-- **Dynamic Simulcast**: Automatic 3-layer simulcast (`q` / `h` / `f`) with automatic layer down-switching on network congestion.
-- **SCTP Data Channels**: Send instant broadcast chat messages or lossy 60 FPS cursor sync packets.
-- **Auto-Reconnection**: Transparent exponential backoff reconnection when network switches (Wi-Fi to Cellular).
-- **Zero Heavy Dependencies**: Lightweight, tree-shakeable, pure TypeScript.
-
----
-
-## Installation
+## Build & Test (Local)
 
 ```bash
-npm install @alviorelay/client
+cd clients/web
+npm install
+npm run build
+npm test
 ```
-
----
 
 ## Quick Example
 
 ```typescript
-import { AlvioRoom } from "@alviorelay/client";
+import { AlvioRoom } from '@alviorelay/client';
 
-// 1. Initialize Room
 const room = new AlvioRoom({
-  serverUrl: "wss://relay.yourdomain.com",
-  roomId: "conference-101",
-  peerId: "user-alice",
-  displayName: "Alice"
+  iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+  opusFec: true,
+  opusDtx: true,
 });
 
-// 2. Listen for Events
-room.on("trackSubscribed", ({ track, peerId }) => {
-  const videoEl = document.createElement("video");
-  videoEl.srcObject = new MediaStream([track]);
-  videoEl.autoplay = true;
-  videoEl.playsInline = true;
-  document.getElementById("remote-grid")?.appendChild(videoEl);
+room.on('connected', ({ peerId, nodeId }) => {
+  console.log(`Connected to ${nodeId} as ${peerId}`);
+  void room.join('conference-101', 'Alice');
 });
 
-room.on("dataReceived", ({ senderPeerId, data }) => {
-  console.log(`Message from ${senderPeerId}:`, data);
+room.on('roomJoined', ({ tracks }) => {
+  for (const t of tracks) void room.subscribe(t.id, { preferredLayer: 'high' });
 });
 
-// 3. Connect & Publish Local Media
-await room.connect();
-const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-stream.getTracks().forEach((track) => room.publishTrack(track));
+room.on('trackSubscribed', ({ track }) => {
+  const el = document.createElement(track.kind === 'video' ? 'video' : 'audio');
+  el.srcObject = new MediaStream([track]);
+  el.autoplay = true;
+  if (el instanceof HTMLVideoElement) el.playsInline = true;
+  document.body.appendChild(el);
+});
+
+await room.connect('ws://localhost:7880/ws');
+
+const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+await room.publishTrack(stream.getAudioTracks()[0], { source: 'microphone' });
+await room.publishTrack(stream.getVideoTracks()[0], {
+  source: 'camera',
+  simulcast: true,
+  layers: ['low', 'medium', 'high'],
+});
 ```
 
----
+## Included Modules
+
+- `AlvioRoom` — signaling, WebRTC negotiation (serialized offer queue + ICE buffering + `recvonly` transceivers), simulcast, polls, spotlight, pinned messages, lobby chat, breakouts, moderation, captions, hybrid egress/RTMP recording.
+- `AlvioAudioProcessor` — 48 kHz WebAudio DSP + inline noise gate worklet + optional RNNoise WASM hook.
+- `AlvioVideoProcessor` — MediaPipe GPU selfie segmentation / virtual backgrounds / bokeh blur / AR studio HUD with offline Canvas2D fallback.
+- `AlvioCaptionController` — Web Speech API live captions + external STT hook + `.SRT`/`.TXT` export.
+- `AlvioE2eeManager` — zero-knowledge AES-256-GCM chat & SFrame media frame transform with safe passthrough after `clear()`.
+- `AlvioWhiteboardController` — pen, highlighter, line, rect, circle, text, laser, eraser, undo, clear, snapshot sync, PNG export.
+- `RtcQualityMonitor` — ITU-T G.107 MOS scoring & RTT/jitter/loss/FPS monitoring.
 
 ## Interactive Demo
 
-Try the interactive demo included in `demo/`:
 ```bash
 python -m http.server 3000 --directory demo
-# Open in browser: http://localhost:3000
 ```
 
----
+Open `http://localhost:3000`.
 
 ## License
 
-Dual-licensed under either Apache-2.0 or MIT.
+Dual-licensed under [Apache-2.0](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-APACHE) or [MIT](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-MIT).

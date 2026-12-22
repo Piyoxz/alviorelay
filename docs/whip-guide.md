@@ -1,71 +1,70 @@
-# WHIP Ingestion Guide (OBS Studio & FFmpeg)
+# WHIP Ingest & WHEP Playback Guide
 
-AlvioRelay provides first-class support for **WHIP (WebRTC-HTTP Ingestion Protocol)**, allowing professional broadcasting tools like **OBS Studio**, **vMix**, and **FFmpeg** to stream high-definition video directly into an AlvioRelay room with sub-second latency.
-
----
-
-## 1. WHIP Endpoint Overview
-
-- **Protocol**: HTTP/1.1 or HTTP/2 over TLS (HTTPS).
-- **HTTP Method**: `POST`
-- **URL Path**: `/whip/{room_id}`
-- **Request Headers**:
-  - `Content-Type: application/sdp`
-  - `Authorization: Bearer <JWT_TOKEN>` *(optional, if authentication is configured)*
-- **Response**:
-  - `201 Created` with `Content-Type: application/sdp` containing the SFU's SDP Answer.
-  - `Location: /whip/{room_id}/{session_id}` header for stream termination via `DELETE`.
+AlvioRelay (`alvio-ingress`) includes built-in support for both:
+- **WHIP** (WebRTC-HTTP Ingestion Protocol) — push live streams from OBS Studio, vMix, or FFmpeg directly into a room.
+- **WHEP** (WebRTC-HTTP Egress Protocol) — sub-second WebRTC Viewer playback directly from a room.
 
 ---
 
-## 2. OBS Studio Setup (Step-by-Step)
+## 1. Enable Ingress in `alvio-relay.toml`
 
-OBS Studio version 30.0 and newer includes native WHIP support out of the box.
-
-1. Open **OBS Studio** and navigate to **Settings** (`Ctrl+,` or `Cmd+,`).
-2. Select the **Stream** tab on the left.
-3. Configure the stream options:
-   - **Service**: Select **WHIP**.
-   - **Server**: Enter your AlvioRelay WHIP URL:
-     ```text
-     https://relay.yourdomain.com/whip/live-stage-01
-     ```
-     *(For local testing on your machine: `http://localhost:7880/whip/test-room`)*.
-   - **Bearer Token**: Enter your JWT authentication token (leave blank if running with `provider = "no_auth"`).
-4. Select the **Output** tab to optimize for real-time WebRTC:
-   - **Output Mode**: Advanced
-   - **Encoder**: NVIDIA NVENC H.264, Apple VideoToolbox, or x264
-   - **Rate Control**: CBR (Constant Bitrate)
-   - **Bitrate**: `2500 Kbps` to `6000 Kbps`
-   - **Keyframe Interval**: `1s` or `2s` *(Essential for WebRTC keyframe sync)*
-   - **Tune**: Low Latency / Ultra Low Latency
-5. Click **Apply** and **OK**.
-6. Click **Start Streaming**. The video will immediately appear in the room `live-stage-01` and be distributed to all subscribers in real-time.
-
----
-
-## 3. Streaming with FFmpeg
-
-You can publish test patterns, pre-recorded video files, or live camera inputs using modern FFmpeg builds with WebRTC output:
-
-```bash
-# Stream an MP4 video in a continuous loop to AlvioRelay via WHIP
-ffmpeg -re -stream_loop -1 -i test_video.mp4 \
-  -c:v libx264 -preset ultrafast -tune zerolatency -b:v 2500k -g 30 \
-  -c:a aac -b:a 128k \
-  -f webrtc "http://localhost:7880/whip/stage-video"
+```toml
+[ingress]
+enabled = true
+whip_port = 7885
+# bearer_token = "replace-with-secret-token"
 ```
 
+When `ingress.enabled = true`, `alvio-relay` mounts `/whip/*` and `/whep/*` on the main HTTP server port (`7880` by default).
+If `ingress.bearer_token` is unset and `auth.provider = "api_key"`, `auth.secret_key` is used as the bearer token.
+
 ---
 
-## 4. Programmatic HTTP Request (Curl)
+## 2. Endpoints
 
-If you are developing a custom hardware encoder or native client:
+| Protocol | Method | Path | Content-Type | Response |
+| :--- | :--- | :--- | :--- | :--- |
+| **WHIP** | `POST` | `/whip/{room_id}` | `application/sdp` | `201 Created`, SDP Answer, `Location: /whip/resource/{id}`, `ETag` |
+| **WHIP** | `PATCH` | `/whip/resource/{resource_id}` | `application/trickle-ice-sdpfrag` | `204 No Content` |
+| **WHIP** | `DELETE` | `/whip/resource/{resource_id}` | — | Ends session & removes publisher |
+| **WHEP** | `POST` | `/whep/{room_id}` | `application/sdp` | `201 Created`, SDP Answer (Viewer role), `Location: /whep/resource/{id}`, `ETag` |
+| **WHEP** | `PATCH` | `/whep/resource/{resource_id}` | `application/trickle-ice-sdpfrag` | `204 No Content` |
+| **WHEP** | `DELETE` | `/whep/resource/{resource_id}` | — | Ends viewer session |
 
+---
+
+## 3. OBS Studio Setup (WHIP)
+
+1. Open **OBS Studio 30+** → **Settings** → **Stream**.
+2. **Service**: `WHIP`.
+3. **Server**: `http://localhost:7880/whip/live-stage` *(or `https://relay.yourdomain.com/whip/live-stage` in production)*.
+4. **Bearer Token**: Your `ingress.bearer_token` (blank if disabled).
+5. **Output**: CBR, `2500–6000 Kbps`, **Keyframe Interval `1s` or `2s`**, Tune `Low Latency` / `Zero Latency`.
+6. Click **Start Streaming**.
+
+---
+
+## 4. Programmatic Curl Examples
+
+### Publish via WHIP
 ```bash
-curl -X POST "http://localhost:7880/whip/webinar-room" \
+curl -i -X POST "http://localhost:7880/whip/live-stage" \
   -H "Content-Type: application/sdp" \
+  -H "Authorization: Bearer my-secret-token" \
   --data-binary @offer.sdp
 ```
 
-The server returns HTTP `201 Created` with the SDP Answer in the response body.
+### Play Back via WHEP
+```bash
+curl -i -X POST "http://localhost:7880/whep/live-stage" \
+  -H "Content-Type: application/sdp" \
+  -H "Authorization: Bearer my-secret-token" \
+  --data-binary @viewer_offer.sdp
+```
+
+### Teardown Session
+Use the `Location` header returned by `POST`:
+```bash
+curl -X DELETE "http://localhost:7880/whip/resource/{resource_id}" \
+  -H "Authorization: Bearer my-secret-token"
+```

@@ -37,7 +37,7 @@ pub struct RoomMediaState {
     pub dynacast: DynacastController,
     pub data_router: DataRouter,
     pub bwe_by_peer: DashMap<PeerId, BweController>,
-    pub quality_by_peer: DashMap<PeerId, Mutex<RtpQualityTracker>>,
+    pub quality_by_ssrc: DashMap<u32, Mutex<RtpQualityTracker>>,
     pub track_to_ssrc: DashMap<TrackId, u32>,
     pub ssrc_to_peer: DashMap<u32, PeerId>,
     pub ssrc_is_audio: DashMap<u32, bool>,
@@ -63,7 +63,7 @@ impl RoomMediaState {
             dynacast: DynacastController::default(),
             data_router: DataRouter::new(),
             bwe_by_peer: DashMap::new(),
-            quality_by_peer: DashMap::new(),
+            quality_by_ssrc: DashMap::new(),
             track_to_ssrc: DashMap::new(),
             ssrc_to_peer: DashMap::new(),
             ssrc_is_audio: DashMap::new(),
@@ -88,9 +88,6 @@ impl RoomMediaState {
             self.peer_joined_at.insert(peer_id.clone(), Instant::now());
             self.data_router.register_peer(peer_id.clone());
             self.bwe_by_peer.entry(peer_id.clone()).or_default();
-            self.quality_by_peer
-                .entry(peer_id.clone())
-                .or_insert_with(|| Mutex::new(RtpQualityTracker::new(90_000)));
             true
         } else {
             false
@@ -106,13 +103,14 @@ impl RoomMediaState {
         self.speaker_detector.remove_peer(peer_id);
         self.data_router.unregister_peer(peer_id);
         self.bwe_by_peer.remove(peer_id);
-        self.quality_by_peer.remove(peer_id);
+        self.router.remove_consumer_from_all(peer_id);
 
         if let Some((_, ssrcs)) = self.peer_ssrcs.remove(peer_id) {
             for ssrc in ssrcs {
                 self.router.unregister_source(ssrc);
                 self.ssrc_to_peer.remove(&ssrc);
                 self.ssrc_is_audio.remove(&ssrc);
+                self.quality_by_ssrc.remove(&ssrc);
                 self.track_to_ssrc.retain(|_, v| *v != ssrc);
             }
         }
@@ -325,7 +323,7 @@ impl SfuMediaEngine {
         let engine = self.clone();
         tokio::spawn(async move {
             let mut recv_buf = [0u8; RECV_BUF_SIZE];
-            let mut forward_buf: Vec<(PeerId, AlvioRtpPacket)> = Vec::with_capacity(64);
+            let mut forward_buf: Vec<(PeerId, u64, AlvioRtpPacket)> = Vec::with_capacity(64);
             let mut tx_queue: Vec<(SocketAddr, Vec<u8>)> = Vec::with_capacity(64);
             let mut events: Vec<PendingPeerEvent> = Vec::with_capacity(32);
 
@@ -378,15 +376,21 @@ impl SfuMediaEngine {
 
                         for peer in snapshot {
                             events.clear();
-                            {
+                            let alive = {
                                 let mut transport = peer.transport.lock();
                                 if !transport.is_alive() {
-                                    continue;
+                                    false
+                                } else {
+                                    if let Err(e) = transport.handle_timeout(now) {
+                                        debug!(peer = %peer.peer_id, error = %e, "Transport handle_timeout error");
+                                    }
+                                    drain_transport_outputs(&mut transport, &mut tx_queue, &mut events);
+                                    true
                                 }
-                                if let Err(e) = transport.handle_timeout(now) {
-                                    debug!(peer = %peer.peer_id, error = %e, "Transport handle_timeout error");
-                                }
-                                drain_transport_outputs(&mut transport, &mut tx_queue, &mut events);
+                            };
+                            if !alive {
+                                engine.on_peer_left_reason(&peer.room_id, &peer.peer_id, "transport_closed");
+                                continue;
                             }
                             engine.process_peer_events(
                                 &peer,
@@ -447,14 +451,15 @@ impl SfuMediaEngine {
         src_addr: SocketAddr,
         data: &[u8],
     ) -> Option<Arc<PeerMediaSession>> {
-        // Fast path: O(1) learned address -> peer mapping.
         if let Some(peer_id_ref) = self.inner.addr_to_peer.get(&src_addr) {
             if let Some(peer) = self.inner.peers.get(peer_id_ref.value()) {
-                return Some(Arc::clone(peer.value()));
+                let peer = Arc::clone(peer.value());
+                if peer.transport.lock().accepts_udp(now, src_addr, data) {
+                    return Some(peer);
+                }
             }
         }
 
-        // Slow path: STUN / ICE discovery or NAT rebind scan.
         let candidates: Vec<Arc<PeerMediaSession>> = self
             .inner
             .peers
@@ -490,7 +495,7 @@ impl SfuMediaEngine {
         peer: &Arc<PeerMediaSession>,
         now: Instant,
         events: &mut Vec<PendingPeerEvent>,
-        forward_buf: &mut Vec<(PeerId, AlvioRtpPacket)>,
+        forward_buf: &mut Vec<(PeerId, u64, AlvioRtpPacket)>,
         tx_queue: &mut Vec<(SocketAddr, Vec<u8>)>,
     ) {
         let Some(room) = self.inner.rooms.get(&peer.room_id).map(|r| Arc::clone(&r)) else {
@@ -541,11 +546,19 @@ impl SfuMediaEngine {
                 PendingPeerEvent::EgressBitrateEstimate(bps) => {
                     if let Some(bwe) = room.bwe_by_peer.get(&peer.peer_id) {
                         let (loss, rtt) = room
-                            .quality_by_peer
+                            .peer_ssrcs
                             .get(&peer.peer_id)
-                            .map(|q| {
-                                let snap = q.lock().snapshot();
-                                (snap.loss_ratio, snap.rtt_ms)
+                            .map(|ssrcs| {
+                                let mut max_loss = 0.0f32;
+                                let mut max_rtt = 0u32;
+                                for ssrc in ssrcs.iter() {
+                                    if let Some(q) = room.quality_by_ssrc.get(ssrc) {
+                                        let snap = q.lock().snapshot();
+                                        max_loss = max_loss.max(snap.loss_ratio);
+                                        max_rtt = max_rtt.max(snap.rtt_ms);
+                                    }
+                                }
+                                (max_loss, max_rtt)
                             })
                             .unwrap_or((0.0, 0));
                         bwe.update_estimate(bps, loss, rtt);
@@ -596,23 +609,16 @@ impl SfuMediaEngine {
         packet: AlvioRtpPacket,
         audio_level: Option<(u32, bool, u8)>,
         now: Instant,
-        forward_buf: &mut Vec<(PeerId, AlvioRtpPacket)>,
+        forward_buf: &mut Vec<(PeerId, u64, AlvioRtpPacket)>,
         tx_queue: &mut Vec<(SocketAddr, Vec<u8>)>,
     ) {
         let metrics = get_metrics();
         metrics.record_packet_in(packet.payload.len() as u64);
 
-        // Zero-overhead guard: single relaxed atomic load (~1 ns) when no room is recording.
         if self.inner.has_active_taps.load(Ordering::Relaxed) {
             if let Some(tap) = self.inner.room_taps.get(room_id) {
                 tap.value().push_packet(packet.clone());
             }
-        }
-
-        if let Some(tracker) = room.quality_by_peer.get(publisher_peer_id) {
-            tracker
-                .lock()
-                .on_packet(packet.header.sequence_number, packet.header.timestamp, now);
         }
 
         if let Some((_ssrc, voice, dbov)) = audio_level {
@@ -622,7 +628,6 @@ impl SfuMediaEngine {
 
         let ssrc = packet.header.ssrc;
         if !room.ssrc_to_peer.contains_key(&ssrc) {
-            // Heuristic: Opus dynamic PT 111 uses 48 kHz; video payloads typically use 90 kHz.
             let is_audio = packet.header.payload_type == 111 || audio_level.is_some();
             let (kind, clock_rate) = if is_audio {
                 (StreamKind::Audio, 48_000)
@@ -638,24 +643,41 @@ impl SfuMediaEngine {
                 kind,
                 clock_rate,
             );
+            room.quality_by_ssrc
+                .entry(ssrc)
+                .or_insert_with(|| Mutex::new(RtpQualityTracker::new(clock_rate)));
             self.wire_room_subscribers(room, publisher_peer_id, ssrc, is_audio);
         }
 
-        room.router
-            .route_packet_with_targets_into(&packet, packet.header.marker, forward_buf);
+        if let Some(tracker) = room.quality_by_ssrc.get(&ssrc) {
+            tracker
+                .lock()
+                .on_packet(packet.header.sequence_number, packet.header.timestamp, now);
+        }
 
-        let mut scratch_events = Vec::new();
-        for (target_peer_id, fwd_pkt) in forward_buf.drain(..) {
+        let is_audio = room.ssrc_is_audio.get(&ssrc).map(|v| *v).unwrap_or(false);
+        let is_keyframe = if is_audio {
+            false
+        } else {
+            detect_video_keyframe(&packet.payload)
+        };
+
+        room.router
+            .route_packet_with_targets_extended_into(&packet, is_keyframe, forward_buf);
+
+        let mut follow_up = Vec::new();
+        for (target_peer_id, ext_seq, fwd_pkt) in forward_buf.drain(..) {
             let Some(target_peer) = self.inner.peers.get(&target_peer_id) else {
                 continue;
             };
             let target_peer = Arc::clone(target_peer.value());
+            let mut local_events = Vec::new();
             let written = {
                 let mut transport = target_peer.transport.lock();
                 let ok = transport.write_rtp(
                     fwd_pkt.header.ssrc,
                     fwd_pkt.header.payload_type,
-                    fwd_pkt.header.sequence_number,
+                    ext_seq,
                     fwd_pkt.header.timestamp,
                     fwd_pkt.header.marker,
                     now,
@@ -663,12 +685,26 @@ impl SfuMediaEngine {
                 );
                 if ok {
                     let _ = transport.handle_timeout(now);
-                    drain_transport_outputs(&mut transport, tx_queue, &mut scratch_events);
+                    drain_transport_outputs(&mut transport, tx_queue, &mut local_events);
                 }
                 ok
             };
             if written {
                 metrics.record_packet_out(fwd_pkt.payload.len() as u64);
+            }
+            if !local_events.is_empty() {
+                follow_up.push((target_peer, local_events));
+            }
+        }
+        for (target_peer, evs) in follow_up {
+            for ev in evs {
+                if matches!(ev, PendingPeerEvent::Disconnected) {
+                    self.on_peer_left_reason(
+                        &target_peer.room_id,
+                        &target_peer.peer_id,
+                        "disconnected",
+                    );
+                }
             }
         }
     }
@@ -758,7 +794,14 @@ impl SfuMediaEngine {
         let targets: Vec<(u32, PeerId)> = room
             .ssrc_to_peer
             .iter()
-            .filter(|entry| entry.value() != requester)
+            .filter(|entry| {
+                entry.value() != requester
+                    && !room
+                        .ssrc_is_audio
+                        .get(entry.key())
+                        .map(|v| *v)
+                        .unwrap_or(false)
+            })
             .map(|entry| (*entry.key(), entry.value().clone()))
             .collect();
 
@@ -828,7 +871,6 @@ impl SfuMediaEngine {
                 }
             }
 
-            // Apply auto-Dynacast + BWE decisions across video SSRCs only (never pause audio).
             let peer_ids: Vec<PeerId> = room.peer_ids.read().clone();
             if peer_ids.len() < 2 {
                 continue;
@@ -945,13 +987,50 @@ fn drain_transport_outputs(
                 AlvioTransportOutput::DataChannelOpen { .. }
                 | AlvioTransportOutput::DataChannelClose { .. },
             )) => {}
-            Ok(None) => continue,
+            Ok(None) => break,
             Err(e) => {
                 debug!(error = %e, "Error polling WebRTC transport output");
                 break;
             }
         }
     }
+}
+
+fn detect_video_keyframe(payload: &[u8]) -> bool {
+    if payload.is_empty() {
+        return false;
+    }
+    let b0 = payload[0];
+    let has_ext = (b0 & 0x80) != 0;
+    let start_part = (b0 & 0x10) != 0;
+    let pid = b0 & 0x07;
+    if start_part && pid == 0 {
+        let mut off = 1usize;
+        if has_ext {
+            if off >= payload.len() {
+                return false;
+            }
+            let ext = payload[off];
+            off += 1;
+            if (ext & 0x80) != 0 {
+                if off >= payload.len() {
+                    return false;
+                }
+                off += if (payload[off] & 0x80) != 0 { 2 } else { 1 };
+            }
+            if (ext & 0x40) != 0 {
+                off += 1;
+            }
+            if (ext & 0x20) != 0 || (ext & 0x10) != 0 {
+                off += 1;
+            }
+        }
+        if off < payload.len() && (payload[off] & 0x01) == 0 {
+            return true;
+        }
+    }
+    let nal_type = b0 & 0x1F;
+    nal_type == 5 || nal_type == 7
 }
 
 impl MediaBridge for SfuMediaEngine {
@@ -983,6 +1062,17 @@ impl MediaBridge for SfuMediaEngine {
     }
 
     fn on_track_unpublished(&self, room_id: &RoomId, peer_id: &PeerId, track_id: &TrackId) {
+        if let Some(room) = self.inner.rooms.get(room_id) {
+            if let Some((_, ssrc)) = room.track_to_ssrc.remove(track_id) {
+                room.router.unregister_source(ssrc);
+                room.ssrc_to_peer.remove(&ssrc);
+                room.ssrc_is_audio.remove(&ssrc);
+                room.quality_by_ssrc.remove(&ssrc);
+                if let Some(mut list) = room.peer_ssrcs.get_mut(peer_id) {
+                    list.retain(|s| *s != ssrc);
+                }
+            }
+        }
         self.emit_webhook(WebhookEvent::track_unpublished(room_id, peer_id, track_id));
     }
 
@@ -1006,8 +1096,23 @@ impl MediaBridge for SfuMediaEngine {
     ) -> AlvioResult<Option<String>> {
         self.on_peer_joined(room_id, peer_id);
 
+        let stale_room = self
+            .inner
+            .peers
+            .get(peer_id)
+            .filter(|existing| existing.room_id != *room_id)
+            .map(|existing| existing.room_id.clone());
+        if let Some(old_room) = stale_room {
+            self.on_peer_left_reason(&old_room, peer_id, "room_switched");
+        }
+
         let answer_sdp = if let Some(existing) = self.inner.peers.get(peer_id) {
-            existing.value().transport.lock().accept_remote_offer(sdp)?
+            let session = Arc::clone(existing.value());
+            let ans = session.transport.lock().accept_remote_offer(sdp)?;
+            if let Some(room) = self.inner.rooms.get(room_id).map(|r| Arc::clone(&r)) {
+                self.wire_existing_sources_for_peer(&room, peer_id, &session);
+            }
+            ans
         } else {
             let mut transport =
                 AlvioTransport::with_external_ip(self.inner.local_addr, self.inner.external_ip)?;
@@ -1088,14 +1193,10 @@ impl MediaBridge for SfuMediaEngine {
         };
 
         let mut duration_secs = None;
-        let mut remove_room = false;
         let mut room_duration_secs = 0u64;
         if let Some(room) = self.inner.rooms.get(room_id) {
             duration_secs = room.value().remove_peer(peer_id);
-            if room.value().peer_ids.read().is_empty() {
-                remove_room = true;
-                room_duration_secs = room.value().created_at.elapsed().as_secs();
-            }
+            room_duration_secs = room.value().created_at.elapsed().as_secs();
         }
 
         if had_session || duration_secs.is_some() {
@@ -1107,7 +1208,11 @@ impl MediaBridge for SfuMediaEngine {
             ));
         }
 
-        if remove_room && self.inner.rooms.remove(room_id).is_some() {
+        let removed = self
+            .inner
+            .rooms
+            .remove_if(room_id, |_, r| r.peer_ids.read().is_empty());
+        if removed.is_some() {
             self.emit_webhook(WebhookEvent::room_destroyed(room_id, room_duration_secs));
         }
 

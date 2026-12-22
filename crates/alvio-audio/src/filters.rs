@@ -17,12 +17,15 @@ pub struct BiquadHighPass {
 impl BiquadHighPass {
     /// Designs a 2nd-order Butterworth high-pass filter at `cutoff_hz` for `sample_rate`.
     pub fn new(cutoff_hz: f32, sample_rate: f32) -> Self {
-        let sr = sample_rate.max(1.0);
-        let fc = cutoff_hz.clamp(5.0, sr * 0.45);
+        let sr = if sample_rate.is_finite() {
+            sample_rate.max(16.0)
+        } else {
+            48_000.0
+        };
+        let fc = cutoff_hz.clamp(5.0, (sr * 0.45).max(5.0));
         let w0 = 2.0 * PI * fc / sr;
         let cos_w0 = w0.cos();
         let sin_w0 = w0.sin();
-        // Butterworth Q = 1 / sqrt(2)
         let alpha = sin_w0 / std::f32::consts::SQRT_2;
 
         let b0 = (1.0 + cos_w0) * 0.5;
@@ -46,10 +49,17 @@ impl BiquadHighPass {
     /// Processes a single audio sample through the filter.
     #[inline]
     pub fn process_sample(&mut self, x: f32) -> f32 {
-        let y = self.b0 * x + self.z1;
-        self.z1 = self.b1 * x - self.a1 * y + self.z2;
-        self.z2 = self.b2 * x - self.a2 * y;
-        y
+        let safe_x = if x.is_finite() { x } else { 0.0 };
+        let y = self.b0 * safe_x + self.z1;
+        self.z1 = self.b1 * safe_x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * safe_x - self.a2 * y;
+        if y.is_finite() {
+            y
+        } else {
+            self.z1 = 0.0;
+            self.z2 = 0.0;
+            0.0
+        }
     }
 
     /// Filters a mutable buffer of audio samples in place.

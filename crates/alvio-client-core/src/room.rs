@@ -88,6 +88,7 @@ impl ClientRoom {
         let (outbound_tx, mut outbound_rx) = mpsc::channel::<SignalEnvelope>(128);
         *self.outbound_tx.write() = Some(outbound_tx.clone());
 
+        let outbound_tx_lock = self.outbound_tx.clone();
         let event_tx = self.event_tx.clone();
         let state_lock = self.state.clone();
         let self_peer_id_lock = self.self_peer_id.clone();
@@ -130,6 +131,11 @@ impl ClientRoom {
                 }
             }
 
+            *outbound_tx_lock.write() = None;
+            *self_peer_id_lock.write() = None;
+            *room_id_lock.write() = None;
+            peers_lock.write().clear();
+            tracks_lock.write().clear();
             *state_lock.write() = ConnectionState::Disconnected;
             let _ = event_tx.send(ClientEvent::StateChanged(ConnectionState::Disconnected));
             let _ = event_tx.send(ClientEvent::Disconnected);
@@ -259,7 +265,9 @@ impl ClientRoom {
         *self.room_id.write() = None;
         self.peers.write().clear();
         self.tracks.write().clear();
-        self.set_state(ConnectionState::Connected);
+        if self.state() == ConnectionState::InRoom {
+            self.set_state(ConnectionState::Connected);
+        }
 
         Ok(())
     }

@@ -1,47 +1,38 @@
 # alvio-client-core
 
-> **Cross-platform core client engine and C-ABI FFI bindings for AlvioRelay (Desktop, Mobile, Embedded).**
+> **Cross-platform Rust client engine and C-ABI FFI bindings for AlvioRelay.**
 
-[![Documentation](https://docs.rs/alvio-client-core/badge.svg)](https://docs.rs/alvio-client-core)
-[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](../../LICENSE-MIT)
+[![crates.io](https://img.shields.io/crates/v/alvio-client-core.svg)](https://crates.io/crates/alvio-client-core)
+[![docs.rs](https://docs.rs/alvio-client-core/badge.svg)](https://docs.rs/alvio-client-core)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-MIT)
 
-`alvio-client-core` is the native Rust engine powering AlvioRelay native client SDKs on **Windows (WinUI/WASAPI)**, **macOS (Swift/Metal)**, **Linux (GTK/PipeWire)**, **Android (Kotlin JNI)**, **iOS (Swift C-ABI)**, **Flutter (Dart FFI)**, and **React Native (TurboModules)**.
+> **Where This Crate Fits:** Native client engine powering desktop, mobile, and embedded integrations (Rust or C-ABI FFI). For browser apps, use **`@alviorelay/client`** (`clients/web`). For the server, use **[`alvio-relay`](https://crates.io/crates/alvio-relay)**. See **[Crates Guide](https://github.com/Piyoxz/alviorelay/blob/main/docs/CRATES_GUIDE.md)**.
 
----
+## Installation
 
-## Features
-
-- **Async Client Lifecycle**: Complete state machine (`Disconnected`, `Connecting`, `Connected`, `InCall`, `Reconnecting`).
-- **C-ABI FFI Header**: `include/alvio_client.h` exports stable C functions for easy foreign-function integration in any language.
-- **Background Event Pump**: Spawns a Tokio background worker, notifying host platforms via thread-safe callbacks.
-- **SCTP Data Channels API**: Send and receive reliable or lossy data messages natively.
-
----
-
-## C-ABI Header (`include/alvio_client.h`)
-
-```c
-#include <stdint.h>
-#include <stdbool.h>
-
-typedef void* AlvioClientHandle;
-
-AlvioClientHandle alvio_client_create(
-    const char* server_url,
-    const char* room_id,
-    const char* peer_id,
-    const char* display_name
-);
-
-int32_t alvio_client_connect(AlvioClientHandle handle);
-int32_t alvio_client_publish_track(AlvioClientHandle handle, const char* track_id, const char* kind);
-int32_t alvio_client_send_data(AlvioClientHandle handle, const uint8_t* data, size_t len, bool reliable);
-int32_t alvio_client_disconnect(AlvioClientHandle handle);
-void alvio_client_destroy(AlvioClientHandle handle);
+```toml
+[dependencies]
+alvio-client-core = "0.4.0"
 ```
 
----
+## Actual Exported C-ABI Functions (`src/ffi.rs`)
+
+```c
+AlvioClientHandle* alvio_client_create(const char* version);
+void               alvio_client_destroy(AlvioClientHandle* handle);
+int32_t            alvio_client_state(AlvioClientHandle* handle);
+int32_t            alvio_client_join(AlvioClientHandle* handle, const char* room_id, const char* peer_name);
+int32_t            alvio_client_publish_track(AlvioClientHandle* handle, int32_t kind, const char* source);
+int32_t            alvio_client_send_data(AlvioClientHandle* handle, const char* payload, bool reliable);
+int32_t            alvio_client_leave(AlvioClientHandle* handle);
+char*              alvio_client_poll_event(AlvioClientHandle* handle);
+void               alvio_client_free_string(char* ptr);
+```
+
+- `alvio_client_state` returns: `0` Disconnected, `1` Connecting, `2` Connected, `3` InRoom, `4` Reconnecting, `5` Failed, `-1` null handle.
+- `kind`: `0` = Audio, `1` = Video.
+- Free non-null strings from `alvio_client_poll_event` using `alvio_client_free_string`.
 
 ## License
 
-Dual-licensed under either Apache-2.0 or MIT.
+Dual-licensed under [Apache-2.0](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-APACHE) or [MIT](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-MIT).

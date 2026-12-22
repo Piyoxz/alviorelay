@@ -1,14 +1,14 @@
 //! Hybrid egress worker supporting both Pure-Rust zero-FFmpeg WebM muxing and
-//! process-isolated FFmpeg RTP/SDP remuxing & multi-participant Grid/Speaker compositing.
+//! process-isolated FFmpeg RTP/SDP remuxing, Grid/Speaker compositing, HLS upload, and RTMP push.
 
-use crate::error::EgressResult;
+use crate::error::{EgressError, EgressResult};
 use crate::native_webm::NativeWebmMuxer;
 use crate::session::{EgressEngine, EgressLayout};
 use crate::supervisor::{FfmpegCommandBuilder, FfmpegSupervisor, OutputFormat};
 use alvio_storage::StorageBackend;
 use alvio_webrtc::AlvioRtpPacket;
 use bytes::Bytes;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -50,6 +50,7 @@ pub struct EgressWorkerOptions {
     pub height: u32,
     pub audio_pt: u8,
     pub video_pt: u8,
+    pub rtmp_url: Option<String>,
 }
 
 impl Default for EgressWorkerOptions {
@@ -62,6 +63,7 @@ impl Default for EgressWorkerOptions {
             height: 720,
             audio_pt: 111,
             video_pt: 96,
+            rtmp_url: None,
         }
     }
 }
@@ -103,8 +105,17 @@ pub fn resolve_egress_engine(
     format: OutputFormat,
     layout: EgressLayout,
 ) -> EgressEngine {
+    if format == OutputFormat::Rtmp {
+        return EgressEngine::Ffmpeg;
+    }
     match requested {
-        EgressEngine::NativeWebm => EgressEngine::NativeWebm,
+        EgressEngine::NativeWebm => {
+            if format == OutputFormat::WebM && layout == EgressLayout::Single {
+                EgressEngine::NativeWebm
+            } else {
+                EgressEngine::Ffmpeg
+            }
+        }
         EgressEngine::Ffmpeg => EgressEngine::Ffmpeg,
         EgressEngine::Auto => {
             if format == OutputFormat::WebM && layout == EgressLayout::Single {
@@ -169,32 +180,42 @@ impl LiveEgressWorker {
             let height = options.height;
             let audio_pt = options.audio_pt;
             let video_pt = options.video_pt;
+            let nonce = Uuid::new_v4().simple();
+            let temp_webm =
+                std::env::temp_dir().join(format!("alvio_native_{session_id}_{nonce}.webm"));
 
             let handle = tokio::spawn(async move {
-                let mut muxer = NativeWebmMuxer::new(
+                let mut muxer = NativeWebmMuxer::new_to_file(
+                    &temp_webm,
                     record_audio,
                     record_video,
                     width,
                     height,
                     audio_pt,
                     video_pt,
-                );
+                )?;
                 while let Some(pkt) = rx.recv().await {
                     muxer.push_rtp_packet(&pkt);
                 }
 
                 let frames = muxer.frames_written();
-                let data = muxer.finish();
-                if data.is_empty() {
+                let _ = muxer.finish();
+                if frames == 0 {
+                    let _ = tokio::fs::remove_file(&temp_webm).await;
                     return Ok(None);
                 }
 
+                let data = tokio::fs::read(&temp_webm).await?;
+                let _ = tokio::fs::remove_file(&temp_webm).await;
                 let size = data.len() as u64;
-                storage.put(&destination_path, data).await.map_err(|e| {
-                    crate::error::EgressError::Ffmpeg(format!(
-                        "Failed uploading pure-Rust WebM recording: {e}"
-                    ))
-                })?;
+                storage
+                    .put(&destination_path, Bytes::from(data))
+                    .await
+                    .map_err(|e| {
+                        EgressError::Ffmpeg(format!(
+                            "Failed uploading pure-Rust WebM recording: {e}"
+                        ))
+                    })?;
                 info!(
                     session = %session_id,
                     dest = %destination_path,
@@ -215,14 +236,22 @@ impl LiveEgressWorker {
             });
         }
 
-        // Isolated FFmpeg engine (Single direct remux or Grid/Speaker multi-SSRC composite).
+        let is_rtmp = format == OutputFormat::Rtmp;
         let nonce = Uuid::new_v4().simple();
         let temp_dir = std::env::temp_dir();
-        let temp_output_path = temp_dir.join(format!(
-            "alvio_egress_{session_id}_{nonce}.{}",
-            format.extension()
-        ));
-        let out_str = temp_output_path.to_string_lossy().into_owned();
+        let (temp_output_path, target_output) = if is_rtmp {
+            let url = options.rtmp_url.clone().ok_or_else(|| {
+                EgressError::Ffmpeg("RTMP output requires a valid rtmp_url".to_string())
+            })?;
+            (None, url)
+        } else {
+            let path = temp_dir.join(format!(
+                "alvio_egress_{session_id}_{nonce}.{}",
+                format.extension()
+            ));
+            let s = path.to_string_lossy().into_owned();
+            (Some(path), s)
+        };
 
         let slot_count = match options.layout {
             EgressLayout::Single => 1,
@@ -233,15 +262,28 @@ impl LiveEgressWorker {
         let mut sdp_strs = Vec::with_capacity(slot_count);
         let mut audio_addrs: Vec<Option<SocketAddr>> = Vec::with_capacity(slot_count);
         let mut video_addrs: Vec<Option<SocketAddr>> = Vec::with_capacity(slot_count);
+        let mut used_ports: HashSet<u16> = HashSet::new();
 
         for slot in 0..slot_count {
             let audio_port = if record_audio || !record_video {
-                allocate_free_udp_port()?
+                match allocate_unique_udp_port(&mut used_ports) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        cleanup_paths_sync(&sdp_paths);
+                        return Err(e);
+                    }
+                }
             } else {
                 0
             };
             let video_port = if record_video {
-                Some(allocate_free_udp_port()?)
+                match allocate_unique_udp_port(&mut used_ports) {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        cleanup_paths_sync(&sdp_paths);
+                        return Err(e);
+                    }
+                }
             } else {
                 None
             };
@@ -254,7 +296,10 @@ impl LiveEgressWorker {
                 video_codec: "VP8".to_string(),
             };
             let sdp_path = temp_dir.join(format!("alvio_egress_{session_id}_{nonce}_s{slot}.sdp"));
-            std::fs::write(&sdp_path, generate_rtp_sdp(&sdp_cfg))?;
+            if let Err(e) = std::fs::write(&sdp_path, generate_rtp_sdp(&sdp_cfg)) {
+                cleanup_paths_sync(&sdp_paths);
+                return Err(EgressError::Io(e));
+            }
 
             sdp_strs.push(sdp_path.to_string_lossy().into_owned());
             sdp_paths.push(sdp_path);
@@ -268,13 +313,18 @@ impl LiveEgressWorker {
         }
 
         let args = if matches!(options.layout, EgressLayout::Single) {
-            FfmpegCommandBuilder::build_rtp_sdp_args(&sdp_strs[0], format, &out_str, record_video)
+            FfmpegCommandBuilder::build_rtp_sdp_args(
+                &sdp_strs[0],
+                format,
+                &target_output,
+                record_video,
+            )
         } else {
             FfmpegCommandBuilder::build_composite_args(
                 &sdp_strs,
                 options.layout,
                 format,
-                &out_str,
+                &target_output,
                 record_audio || !record_video,
                 record_video,
                 options.width,
@@ -282,7 +332,13 @@ impl LiveEgressWorker {
             )
         };
 
-        let mut supervisor = FfmpegSupervisor::spawn_with_args(args, format, &out_str)?;
+        let mut supervisor = match FfmpegSupervisor::spawn_with_args(args, format, &target_output) {
+            Ok(sup) => sup,
+            Err(e) => {
+                cleanup_paths_sync(&sdp_paths);
+                return Err(e);
+            }
+        };
         let is_mock = supervisor.is_mock();
         let worker_sdp_paths = sdp_paths.clone();
         let worker_out_path = temp_output_path.clone();
@@ -290,27 +346,43 @@ impl LiveEgressWorker {
 
         let handle = tokio::spawn(async move {
             let mut packets_sent = 0u64;
-            let mut ssrc_to_slot: HashMap<u32, usize> = HashMap::new();
-            let mut next_slot = 0usize;
+            let mut audio_ssrc_slot: HashMap<u32, usize> = HashMap::new();
+            let mut video_ssrc_slot: HashMap<u32, usize> = HashMap::new();
+            let mut next_audio_slot = 0usize;
+            let mut next_video_slot = 0usize;
 
             if !is_mock {
                 match UdpSocket::bind("127.0.0.1:0").await {
                     Ok(sender) => {
                         while let Some(pkt) = rx.recv().await {
-                            let slot = if slot_count == 1 {
-                                0
-                            } else {
-                                *ssrc_to_slot.entry(pkt.header.ssrc).or_insert_with(|| {
-                                    let assigned = next_slot % slot_count;
-                                    next_slot += 1;
-                                    assigned
-                                })
-                            };
-
                             let is_audio = pkt.header.payload_type == audio_pt || !record_video;
                             let target = if is_audio {
+                                let slot = if slot_count == 1 {
+                                    0
+                                } else if let Some(&s) = audio_ssrc_slot.get(&pkt.header.ssrc) {
+                                    s
+                                } else if next_audio_slot < slot_count {
+                                    let s = next_audio_slot;
+                                    next_audio_slot += 1;
+                                    audio_ssrc_slot.insert(pkt.header.ssrc, s);
+                                    s
+                                } else {
+                                    continue;
+                                };
                                 audio_addrs[slot]
                             } else {
+                                let slot = if slot_count == 1 {
+                                    0
+                                } else if let Some(&s) = video_ssrc_slot.get(&pkt.header.ssrc) {
+                                    s
+                                } else if next_video_slot < slot_count {
+                                    let s = next_video_slot;
+                                    next_video_slot += 1;
+                                    video_ssrc_slot.insert(pkt.header.ssrc, s);
+                                    s
+                                } else {
+                                    continue;
+                                };
                                 video_addrs[slot].or(audio_addrs[slot])
                             };
                             if let Some(dest) = target {
@@ -339,44 +411,97 @@ impl LiveEgressWorker {
             }
 
             let mut uploaded_bytes: Option<u64> = None;
-            if !is_mock
-                && tokio::fs::try_exists(&worker_out_path)
-                    .await
-                    .unwrap_or(false)
-            {
-                match tokio::fs::read(&worker_out_path).await {
-                    Ok(data) if !data.is_empty() => {
-                        let size = data.len() as u64;
-                        match storage.put(&destination_path, Bytes::from(data)).await {
-                            Ok(_) => {
-                                info!(
-                                    session = %session_id,
-                                    dest = %destination_path,
-                                    size,
-                                    packets_sent,
-                                    slot_count,
-                                    "Uploaded egress recording to storage"
-                                );
-                                uploaded_bytes = Some(size);
+            let mut upload_err: Option<EgressError> = None;
+
+            if !is_mock && !is_rtmp {
+                if let Some(ref out_path) = worker_out_path {
+                    if tokio::fs::try_exists(out_path).await.unwrap_or(false) {
+                        if format == OutputFormat::Hls {
+                            let prefix = out_path
+                                .file_stem()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            let dest_dir = std::path::Path::new(&destination_path)
+                                .parent()
+                                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                                .unwrap_or_default();
+                            if let Some(parent) = out_path.parent() {
+                                if let Ok(mut entries) = tokio::fs::read_dir(parent).await {
+                                    let mut total = 0u64;
+                                    while let Ok(Some(entry)) = entries.next_entry().await {
+                                        let name = entry.file_name().to_string_lossy().into_owned();
+                                        if name.starts_with(&prefix)
+                                            && (name.ends_with(".ts") || name.ends_with(".m3u8"))
+                                        {
+                                            let path = entry.path();
+                                            if let Ok(data) = tokio::fs::read(&path).await {
+                                                let rel = if name.ends_with(".m3u8") {
+                                                    destination_path.clone()
+                                                } else if dest_dir.is_empty() {
+                                                    name.clone()
+                                                } else {
+                                                    format!("{dest_dir}/{name}")
+                                                };
+                                                total += data.len() as u64;
+                                                if let Err(e) =
+                                                    storage.put(&rel, Bytes::from(data)).await
+                                                {
+                                                    upload_err = Some(EgressError::Ffmpeg(
+                                                        format!("Failed uploading HLS asset '{rel}': {e}"),
+                                                    ));
+                                                }
+                                            }
+                                            let _ = tokio::fs::remove_file(&path).await;
+                                        }
+                                    }
+                                    if total > 0 {
+                                        uploaded_bytes = Some(total);
+                                    }
+                                }
                             }
-                            Err(e) => {
-                                warn!(session = %session_id, error = %e, "Failed uploading egress output");
+                        } else {
+                            match tokio::fs::read(out_path).await {
+                                Ok(data) if !data.is_empty() => {
+                                    let size = data.len() as u64;
+                                    match storage.put(&destination_path, Bytes::from(data)).await {
+                                        Ok(_) => {
+                                            info!(
+                                                session = %session_id,
+                                                dest = %destination_path,
+                                                size,
+                                                packets_sent,
+                                                slot_count,
+                                                "Uploaded egress recording to storage"
+                                            );
+                                            uploaded_bytes = Some(size);
+                                        }
+                                        Err(e) => {
+                                            upload_err = Some(EgressError::Ffmpeg(format!(
+                                                "Failed uploading egress output: {e}"
+                                            )));
+                                        }
+                                    }
+                                }
+                                Ok(_) => {
+                                    debug!(session = %session_id, "FFmpeg produced empty output file; skipping upload");
+                                }
+                                Err(e) => {
+                                    upload_err = Some(EgressError::Io(e));
+                                }
                             }
                         }
                     }
-                    Ok(_) => {
-                        debug!(session = %session_id, "FFmpeg produced empty output file; skipping upload");
-                    }
-                    Err(e) => {
-                        warn!(session = %session_id, error = %e, "Failed reading FFmpeg output file");
-                    }
+                    let _ = tokio::fs::remove_file(out_path).await;
                 }
             }
 
             for path in worker_sdp_paths {
                 let _ = tokio::fs::remove_file(path).await;
             }
-            let _ = tokio::fs::remove_file(&worker_out_path).await;
+
+            if let Some(err) = upload_err {
+                return Err(err);
+            }
             Ok(uploaded_bytes)
         });
 
@@ -386,7 +511,7 @@ impl LiveEgressWorker {
             active_engine: EgressEngine::Ffmpeg,
             active_layout: options.layout,
             sdp_paths,
-            temp_output_path: Some(temp_output_path),
+            temp_output_path,
         })
     }
 
@@ -401,7 +526,7 @@ impl LiveEgressWorker {
                 if let Some(out) = self.temp_output_path {
                     let _ = tokio::fs::remove_file(out).await;
                 }
-                Err(crate::error::EgressError::Ffmpeg(format!(
+                Err(EgressError::Ffmpeg(format!(
                     "Egress worker task panicked or was cancelled: {e}"
                 )))
             }
@@ -421,9 +546,23 @@ impl LiveEgressWorker {
     }
 }
 
-fn allocate_free_udp_port() -> EgressResult<u16> {
-    let sock = std::net::UdpSocket::bind("127.0.0.1:0")?;
-    Ok(sock.local_addr()?.port())
+fn cleanup_paths_sync(paths: &[PathBuf]) {
+    for p in paths {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+fn allocate_unique_udp_port(used: &mut HashSet<u16>) -> EgressResult<u16> {
+    for _ in 0..32 {
+        let sock = std::net::UdpSocket::bind("127.0.0.1:0")?;
+        let port = sock.local_addr()?.port();
+        if used.insert(port) {
+            return Ok(port);
+        }
+    }
+    Err(EgressError::Ffmpeg(
+        "Failed to allocate unique ephemeral UDP port".to_string(),
+    ))
 }
 
 #[cfg(test)]
@@ -466,10 +605,10 @@ mod tests {
         assert_eq!(
             resolve_egress_engine(
                 EgressEngine::NativeWebm,
-                OutputFormat::WebM,
+                OutputFormat::Rtmp,
                 EgressLayout::Single
             ),
-            EgressEngine::NativeWebm
+            EgressEngine::Ffmpeg
         );
     }
 
@@ -511,7 +650,6 @@ mod tests {
             payload: Bytes::from_static(&[0xF8, 0xFF, 0xFE]),
         });
         tap.close();
-        drop(tap);
 
         let uploaded = worker.finish().await.expect("finish should succeed");
         assert!(uploaded.unwrap_or(0) > 0);
@@ -544,6 +682,7 @@ mod tests {
                 height: 360,
                 audio_pt: 111,
                 video_pt: 96,
+                rtmp_url: None,
             },
             rx,
             storage,
@@ -570,7 +709,6 @@ mod tests {
             });
         }
         tap.close();
-        drop(tap);
 
         let _ = worker
             .finish()

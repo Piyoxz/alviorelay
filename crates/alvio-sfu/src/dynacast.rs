@@ -108,14 +108,12 @@ impl DynacastController {
         let mut seen: HashSet<&PeerId> = HashSet::new();
         let mut ordered: Vec<PeerId> = Vec::with_capacity(publisher_set.len());
 
-        // 1. Pinned publishers first.
         for peer in pinned {
             if publisher_set.contains(peer) && seen.insert(peer) {
                 ordered.push(peer.clone());
             }
         }
 
-        // 2. Active speakers (already expected loudest-first, sort defensively).
         let mut speakers: Vec<&SpeakerLevel> = active_speakers
             .iter()
             .filter(|s| s.speaking && publisher_set.contains(&s.peer_id))
@@ -127,7 +125,6 @@ impl DynacastController {
             }
         }
 
-        // 3. Remaining publishers.
         for peer in publishers {
             if peer != subscriber && seen.insert(peer) {
                 ordered.push(peer.clone());
@@ -220,7 +217,6 @@ mod tests {
         let publishers = [sub.clone(), p1.clone(), p2.clone(), p3.clone(), p4.clone()];
 
         let plan = controller.compute_plan(&sub, &publishers, &speakers, &pinned, 2_000_000);
-        // Subscriber must never be forwarded to itself.
         assert_eq!(plan.decisions.len(), 4);
         assert_eq!(
             plan.decisions[0],

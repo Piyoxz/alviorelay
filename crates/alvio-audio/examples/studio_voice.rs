@@ -5,7 +5,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut input = [0.0f32; RNNOISE_FRAME_SIZE];
     let mut output = [0.0f32; RNNOISE_FRAME_SIZE];
 
-    // Feed 10 frames of subtle room hiss followed by a 440 Hz test tone.
     for frame_idx in 0..15 {
         for (i, sample) in input.iter_mut().enumerate() {
             let t = (frame_idx * RNNOISE_FRAME_SIZE + i) as f32 / 48_000.0;

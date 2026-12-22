@@ -3,14 +3,11 @@ use alvio_egress::RecordingManager;
 use alvio_hooks::WebhookDispatcher;
 use alvio_observe::init_telemetry;
 use alvio_protocol::PeerRole;
-use alvio_relay::{create_egress_router, EgressApiState, SfuMediaEngine};
-use alvio_signal::{
-    create_signaling_router_with_config, AlvioJwtClaims, AuthVerifier, RoomRegistry,
-};
+use alvio_relay::{build_relay_app, SfuMediaEngine};
+use alvio_signal::{AlvioJwtClaims, AuthVerifier, RoomRegistry};
 use alvio_storage::LocalStorage;
-use axum::Json;
 use clap::{Parser, Subcommand};
-use std::net::IpAddr;
+use std::net::{IpAddr, TcpListener as StdTcpListener, UdpSocket as StdUdpSocket};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -40,6 +37,8 @@ enum Commands {
     },
     /// Validate configuration and network setup without running the server
     Check,
+    /// Run a full environment diagnostic (ports, FFmpeg, CPU, quickstart URLs)
+    Doctor,
     /// Display resolved configuration
     Config,
     /// Mint a signed HS256 JWT access token for a room
@@ -94,12 +93,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
                 println!("RTC UDP    : {}", config.rtc.udp_port);
                 println!("Auth       : {}", config.auth.provider);
+                println!("Ingress    : {}", config.ingress.enabled);
+                println!("Egress     : {}", config.egress.enabled);
             }
             Err(e) => {
                 eprintln!("Configuration check FAILED: {e}");
                 std::process::exit(1);
             }
         },
+        Commands::Doctor => {
+            run_doctor(&config_path);
+        }
         Commands::Config => {
             let config = AlvioConfig::load_from_file_or_default(&config_path)?;
             let json = serde_json::to_string_pretty(&config.redacted())?;
@@ -153,7 +157,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             init_telemetry(&config.server.log_level)?;
-
             print_banner(&config);
 
             info!(
@@ -169,6 +172,77 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+fn run_doctor(config_path: &PathBuf) {
+    println!("AlvioRelay Doctor v{}", env!("CARGO_PKG_VERSION"));
+    println!("----------------------------------------------");
+
+    let config = match AlvioConfig::load_from_file_or_default(config_path) {
+        Ok(cfg) => {
+            println!("[OK] Config valid ({})", config_path.display());
+            cfg
+        }
+        Err(e) => {
+            println!("[ERR] Config invalid: {e}");
+            return;
+        }
+    };
+
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    println!("[OK] CPU logical cores: {cores}");
+
+    let tcp_addr = format!("{}:{}", config.server.bind_address, config.server.http_port);
+    match StdTcpListener::bind(&tcp_addr) {
+        Ok(_) => println!("[OK] TCP HTTP/WS port available: {tcp_addr}"),
+        Err(e) => println!("[WARN] TCP HTTP/WS port unavailable ({tcp_addr}): {e}"),
+    }
+
+    let udp_addr = format!("{}:{}", config.server.bind_address, config.rtc.udp_port);
+    match StdUdpSocket::bind(&udp_addr) {
+        Ok(_) => println!("[OK] UDP RTC media port available: {udp_addr}"),
+        Err(e) => println!("[WARN] UDP RTC media port unavailable ({udp_addr}): {e}"),
+    }
+
+    for tool in ["ffmpeg", "ffprobe"] {
+        match std::process::Command::new(tool).arg("-version").output() {
+            Ok(out) if out.status.success() => {
+                let first = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .next()
+                    .unwrap_or("installed")
+                    .to_string();
+                println!("[OK] {tool}: {first}");
+            }
+            _ => println!(
+                "[INFO] {tool} not found (Pure-Rust NativeWebM recording still works without FFmpeg)"
+            ),
+        }
+    }
+
+    let host = if config.server.bind_address == "0.0.0.0" {
+        "127.0.0.1"
+    } else {
+        config.server.bind_address.as_str()
+    };
+    let port = config.server.http_port;
+    println!("\nQuickstart Endpoints:");
+    println!("  Signaling WS : ws://{host}:{port}/ws");
+    println!("  Health / Rdy : http://{host}:{port}/health  |  /ready");
+    println!("  Prometheus   : http://{host}:{port}/metrics");
+    println!("  Rooms API    : http://{host}:{port}/api/rooms");
+    println!("  Tokens API   : http://{host}:{port}/api/tokens");
+    println!("  Egress API   : http://{host}:{port}/api/egress");
+    println!(
+        "  WHIP Ingest  : http://{host}:{port}/whip/{{room_id}} (enabled={})",
+        config.ingress.enabled
+    );
+    println!(
+        "  WHEP Egress  : http://{host}:{port}/whep/{{room_id}} (enabled={})",
+        config.ingress.enabled
+    );
 }
 
 fn print_banner(config: &AlvioConfig) {
@@ -219,48 +293,18 @@ async fn run_server_lifecycle(config: &AlvioConfig) -> AlvioResult<()> {
 
     let storage = Arc::new(LocalStorage::new(&config.egress.local_storage_dir));
     let recording_manager = Arc::new(RecordingManager::new(storage));
-    let egress_state = EgressApiState::new(
-        config.egress.enabled,
-        recording_manager,
-        media_engine.clone(),
-        webhook_dispatcher.clone(),
-    );
-    let egress_router = create_egress_router(egress_state);
-
     let auth_verifier = Arc::new(AuthVerifier::from_config(&config.auth)?);
-    let signaling_app = create_signaling_router_with_config(
-        registry.clone(),
-        config.server.node_id.clone(),
-        Some(Arc::new(media_engine.clone())),
-        auth_verifier,
-    );
 
     alvio_observe::init_server_start_time();
 
-    let whip_state = alvio_ingress::WhipState::new(
-        alvio_ingress::WhipRegistry::new(),
+    let (app, egress_state) = build_relay_app(
+        config,
         registry,
-        media_addr,
-        None,
+        media_engine,
+        recording_manager,
+        webhook_dispatcher,
+        auth_verifier,
     );
-    let whip_router = alvio_ingress::create_whip_router(whip_state);
-    let stats_engine = media_engine.clone();
-    let app = signaling_app
-        .nest("/whip", whip_router)
-        .nest("/api/egress", egress_router)
-        .route(
-            "/api/sfu/stats",
-            axum::routing::get(move || {
-                let engine = stats_engine.clone();
-                async move { Json(engine.stats()) }
-            }),
-        )
-        .route(
-            "/metrics",
-            axum::routing::get(alvio_observe::metrics_handler),
-        )
-        .route("/health", axum::routing::get(alvio_observe::health_handler))
-        .route("/ready", axum::routing::get(alvio_observe::ready_handler));
 
     let addr = format!("{}:{}", config.server.bind_address, config.server.http_port);
     let listener = tokio::net::TcpListener::bind(&addr)
@@ -270,10 +314,10 @@ async fn run_server_lifecycle(config: &AlvioConfig) -> AlvioResult<()> {
     info!(
         bind = %addr,
         udp_media = %media_addr,
+        ingress_enabled = config.ingress.enabled,
         egress_enabled = config.egress.enabled,
         egress_dir = %config.egress.local_storage_dir,
-        "Signaling, SFU UDP Media Engine, WHIP Ingress, Egress API ({}), Health, and Observability ready at http://{addr}/, ws://{addr}/ws, http://{addr}/whip/{{room_id}}, http://{addr}/api/egress, http://{addr}/api/sfu/stats, http://{addr}/metrics, http://{addr}/health, and http://{addr}/ready",
-        if config.egress.enabled { "enabled" } else { "standby" }
+        "AlvioRelay ready at http://{addr}/ (WS /ws, /whip, /whep, /api/rooms, /api/tokens, /api/egress, /api/sfu/stats, /metrics, /health, /ready)"
     );
 
     axum::serve(listener, app)
@@ -285,8 +329,8 @@ async fn run_server_lifecycle(config: &AlvioConfig) -> AlvioResult<()> {
         .await
         .map_err(|e| alvio_core::AlvioError::Internal(format!("Server error: {e}")))?;
 
+    egress_state.flush_all().await;
     media_handle.abort();
-    info!("Disconnecting peers and flushing remaining telemetry...");
     info!("AlvioRelay shutdown completed cleanly.");
 
     Ok(())

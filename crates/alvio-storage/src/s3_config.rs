@@ -28,7 +28,7 @@ impl S3StorageConfig {
 
     pub fn with_custom_endpoint(mut self, endpoint: impl Into<String>) -> Self {
         self.endpoint = Some(endpoint.into());
-        self.force_path_style = true; // Typically required for MinIO
+        self.force_path_style = true;
         self
     }
 }

@@ -1,15 +1,14 @@
 //! Pure-Rust zero-FFmpeg WebM/EBML v4 direct RTP muxer (VP8 + Opus).
-//!
-//! Enables true single-binary recording with minimal RAM (~1-2 MB per session)
-//! and zero subprocess overhead for WebM outputs.
 
 use alvio_webrtc::AlvioRtpPacket;
 use bytes::Bytes;
+use std::io::Write;
+use std::path::Path;
 
 const MAX_CLUSTER_DURATION_MS: u64 = 5_000;
+const MAX_VP8_FRAME_BYTES: usize = 4 * 1024 * 1024;
 const SEGMENT_UNKNOWN_SIZE: [u8; 8] = [0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
 
-// EBML element IDs (raw big-endian bytes).
 const ID_EBML: &[u8] = &[0x1A, 0x45, 0xDF, 0xA3];
 const ID_EBML_VERSION: &[u8] = &[0x42, 0x86];
 const ID_EBML_READ_VERSION: &[u8] = &[0x42, 0xF7];
@@ -49,7 +48,6 @@ const ID_TIMECODE: &[u8] = &[0xE7];
 const ID_SIMPLE_BLOCK: &[u8] = &[0xA3];
 
 /// Encodes a known EBML data size as a variable-length integer (VINT).
-/// Never produces an all-1s data value (which is reserved for unknown size).
 pub fn write_vint_size(out: &mut Vec<u8>, size: u64) {
     if size < 0x7F {
         out.push(0x80 | (size as u8));
@@ -76,7 +74,8 @@ pub fn write_vint_size(out: &mut Vec<u8>, size: u64) {
         let b = v.to_be_bytes();
         out.extend_from_slice(&b[1..8]);
     } else {
-        let v = 0x0100_0000_0000_0000u64 | (size & 0x00FF_FFFF_FFFF_FFFF);
+        let capped = size.min(0x00FF_FFFF_FFFF_FFFE);
+        let v = 0x0100_0000_0000_0000u64 | capped;
         out.extend_from_slice(&v.to_be_bytes());
     }
 }
@@ -112,16 +111,15 @@ pub fn write_master_elem(out: &mut Vec<u8>, id: &[u8], children: &[u8]) {
     out.extend_from_slice(children);
 }
 
-/// Builds a standard 19-byte RFC 7845 `OpusHead` private header for WebM `A_OPUS`.
 fn build_opus_head(channels: u8, sample_rate: u32, pre_skip: u16) -> [u8; 19] {
     let mut head = [0u8; 19];
     head[0..8].copy_from_slice(b"OpusHead");
-    head[8] = 1; // version
+    head[8] = 1;
     head[9] = channels;
     head[10..12].copy_from_slice(&pre_skip.to_le_bytes());
     head[12..16].copy_from_slice(&sample_rate.to_le_bytes());
-    head[16..18].copy_from_slice(&0i16.to_le_bytes()); // output gain
-    head[18] = 0; // channel mapping family
+    head[16..18].copy_from_slice(&0i16.to_le_bytes());
+    head[18] = 0;
     head
 }
 
@@ -146,6 +144,7 @@ impl Vp8Depacketizer {
         let b0 = payload[0];
         let has_ext = (b0 & 0x80) != 0;
         let start_of_partition = (b0 & 0x10) != 0;
+        let partition_id = b0 & 0x07;
         let mut offset = 1usize;
 
         if has_ext {
@@ -155,7 +154,6 @@ impl Vp8Depacketizer {
             let ext = payload[offset];
             offset += 1;
 
-            // I: PictureID present (7-bit or 15-bit when M bit is set).
             if (ext & 0x80) != 0 {
                 if offset >= payload.len() {
                     return None;
@@ -166,11 +164,9 @@ impl Vp8Depacketizer {
                     offset += 1;
                 }
             }
-            // L: TL0PICIDX present.
             if (ext & 0x40) != 0 {
                 offset += 1;
             }
-            // T or K: TID/Y/KEYIDX byte present.
             if (ext & 0x20) != 0 || (ext & 0x10) != 0 {
                 offset += 1;
             }
@@ -180,19 +176,24 @@ impl Vp8Depacketizer {
             return None;
         }
 
-        if start_of_partition {
+        if start_of_partition && partition_id == 0 {
             self.buf.clear();
             self.in_frame = true;
         }
 
         if self.in_frame {
-            self.buf.extend_from_slice(&payload[offset..]);
+            let chunk = &payload[offset..];
+            if self.buf.len().saturating_add(chunk.len()) > MAX_VP8_FRAME_BYTES {
+                self.buf.clear();
+                self.in_frame = false;
+                return None;
+            }
+            self.buf.extend_from_slice(chunk);
         }
 
         if marker && self.in_frame && !self.buf.is_empty() {
             let frame = std::mem::take(&mut self.buf);
             self.in_frame = false;
-            // RFC 6386 §9.1: bit 0 of frame tag is 0 for keyframe, 1 for interframe.
             let is_keyframe = (frame[0] & 0x01) == 0;
             return Some((frame, is_keyframe));
         }
@@ -201,27 +202,44 @@ impl Vp8Depacketizer {
     }
 }
 
+enum MuxerSink {
+    Memory(Vec<u8>),
+    File(std::fs::File),
+}
+
+impl MuxerSink {
+    fn write_all(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Memory(v) => v.extend_from_slice(bytes),
+            Self::File(f) => {
+                let _ = f.write_all(bytes);
+            }
+        }
+    }
+}
+
 /// Pure-Rust streaming WebM/EBML v4 muxer accepting RTP packets (VP8 + Opus).
 pub struct NativeWebmMuxer {
-    output: Vec<u8>,
+    sink: MuxerSink,
     cluster_buf: Vec<u8>,
     cluster_start_ms: Option<u64>,
     record_audio: bool,
     record_video: bool,
     audio_pt: u8,
+    video_pt: u8,
+    audio_ssrc: Option<u32>,
+    video_ssrc: Option<u32>,
     video_track_num: u8,
     audio_track_num: u8,
     vp8: Vp8Depacketizer,
     audio_ts_base: Option<u32>,
     video_ts_base: Option<u32>,
-    last_audio_ms: u64,
-    last_video_ms: u64,
     audio_frames: u64,
     video_frames: u64,
 }
 
 impl NativeWebmMuxer {
-    /// Creates a new WebM muxer initialized with EBML header, Segment, Info, and Tracks.
+    /// Creates an in-memory WebM muxer initialized with EBML header, Segment, Info, and Tracks.
     pub fn new(
         record_audio: bool,
         record_video: bool,
@@ -230,16 +248,55 @@ impl NativeWebmMuxer {
         audio_pt: u8,
         video_pt: u8,
     ) -> Self {
-        let _ = video_pt;
+        Self::with_sink(
+            MuxerSink::Memory(Vec::with_capacity(4096)),
+            record_audio,
+            record_video,
+            width,
+            height,
+            audio_pt,
+            video_pt,
+        )
+    }
+
+    /// Creates a file-backed WebM muxer that streams finalized clusters to disk in O(1) RAM.
+    pub fn new_to_file(
+        path: &Path,
+        record_audio: bool,
+        record_video: bool,
+        width: u32,
+        height: u32,
+        audio_pt: u8,
+        video_pt: u8,
+    ) -> std::io::Result<Self> {
+        let file = std::fs::File::create(path)?;
+        Ok(Self::with_sink(
+            MuxerSink::File(file),
+            record_audio,
+            record_video,
+            width,
+            height,
+            audio_pt,
+            video_pt,
+        ))
+    }
+
+    fn with_sink(
+        mut sink: MuxerSink,
+        record_audio: bool,
+        record_video: bool,
+        width: u32,
+        height: u32,
+        audio_pt: u8,
+        video_pt: u8,
+    ) -> Self {
         let active_audio = record_audio || !record_video;
         let video_track_num = 1u8;
         let audio_track_num = if record_video { 2u8 } else { 1u8 };
         let w = width.max(16) as u64;
         let h = height.max(16) as u64;
 
-        let mut output = Vec::with_capacity(4096);
-
-        // EBML Header
+        let mut header = Vec::with_capacity(512);
         let mut ebml_body = Vec::with_capacity(64);
         write_uint_elem(&mut ebml_body, ID_EBML_VERSION, 1);
         write_uint_elem(&mut ebml_body, ID_EBML_READ_VERSION, 1);
@@ -248,20 +305,17 @@ impl NativeWebmMuxer {
         write_str_elem(&mut ebml_body, ID_DOC_TYPE, "webm");
         write_uint_elem(&mut ebml_body, ID_DOC_TYPE_VERSION, 4);
         write_uint_elem(&mut ebml_body, ID_DOC_TYPE_READ_VERSION, 2);
-        write_master_elem(&mut output, ID_EBML, &ebml_body);
+        write_master_elem(&mut header, ID_EBML, &ebml_body);
 
-        // Segment (streaming unknown size)
-        output.extend_from_slice(ID_SEGMENT);
-        output.extend_from_slice(&SEGMENT_UNKNOWN_SIZE);
+        header.extend_from_slice(ID_SEGMENT);
+        header.extend_from_slice(&SEGMENT_UNKNOWN_SIZE);
 
-        // Info
         let mut info_body = Vec::with_capacity(64);
         write_uint_elem(&mut info_body, ID_TIMECODE_SCALE, 1_000_000);
         write_str_elem(&mut info_body, ID_MUXING_APP, "AlvioRelay-NativeWebM");
         write_str_elem(&mut info_body, ID_WRITING_APP, "alvio-egress");
-        write_master_elem(&mut output, ID_INFO, &info_body);
+        write_master_elem(&mut header, ID_INFO, &info_body);
 
-        // Tracks
         let mut tracks_body = Vec::with_capacity(192);
         if record_video {
             let mut video_elem = Vec::with_capacity(24);
@@ -296,22 +350,24 @@ impl NativeWebmMuxer {
             write_master_elem(&mut entry, ID_AUDIO, &audio_elem);
             write_master_elem(&mut tracks_body, ID_TRACK_ENTRY, &entry);
         }
-        write_master_elem(&mut output, ID_TRACKS, &tracks_body);
+        write_master_elem(&mut header, ID_TRACKS, &tracks_body);
+        sink.write_all(&header);
 
         Self {
-            output,
+            sink,
             cluster_buf: Vec::new(),
             cluster_start_ms: None,
             record_audio: active_audio,
             record_video,
             audio_pt,
+            video_pt,
+            audio_ssrc: None,
+            video_ssrc: None,
             video_track_num,
             audio_track_num,
             vp8: Vp8Depacketizer::new(),
             audio_ts_base: None,
             video_ts_base: None,
-            last_audio_ms: 0,
-            last_video_ms: 0,
             audio_frames: 0,
             video_frames: 0,
         }
@@ -323,24 +379,28 @@ impl NativeWebmMuxer {
             return;
         }
 
-        let is_audio =
-            self.record_audio && (pkt.header.payload_type == self.audio_pt || !self.record_video);
-        if is_audio {
+        if self.record_audio && pkt.header.payload_type == self.audio_pt {
+            let locked_ssrc = *self.audio_ssrc.get_or_insert(pkt.header.ssrc);
+            if pkt.header.ssrc != locked_ssrc {
+                return;
+            }
             let base = *self.audio_ts_base.get_or_insert(pkt.header.timestamp);
-            let elapsed_ticks = pkt.header.timestamp.wrapping_sub(base) as u64;
-            let ts_ms = (elapsed_ticks / 48).max(self.last_audio_ms);
-            self.last_audio_ms = ts_ms;
+            let signed_ticks = pkt.header.timestamp.wrapping_sub(base) as i32;
+            let ts_ms = (signed_ticks.max(0) as u64) / 48;
             self.append_simple_block(self.audio_track_num, ts_ms, true, &pkt.payload);
             self.audio_frames += 1;
             return;
         }
 
-        if self.record_video {
+        if self.record_video && pkt.header.payload_type == self.video_pt {
+            let locked_ssrc = *self.video_ssrc.get_or_insert(pkt.header.ssrc);
+            if pkt.header.ssrc != locked_ssrc {
+                return;
+            }
             if let Some((frame, is_keyframe)) = self.vp8.push(&pkt.payload, pkt.header.marker) {
                 let base = *self.video_ts_base.get_or_insert(pkt.header.timestamp);
-                let elapsed_ticks = pkt.header.timestamp.wrapping_sub(base) as u64;
-                let ts_ms = ((elapsed_ticks * 1000) / 90_000).max(self.last_video_ms);
-                self.last_video_ms = ts_ms;
+                let signed_ticks = pkt.header.timestamp.wrapping_sub(base) as i32;
+                let ts_ms = ((signed_ticks.max(0) as u64) * 1000) / 90_000;
                 self.append_simple_block(self.video_track_num, ts_ms, is_keyframe, &frame);
                 self.video_frames += 1;
             }
@@ -357,12 +417,15 @@ impl NativeWebmMuxer {
         let should_roll = match self.cluster_start_ms {
             None => false,
             Some(start_ms) => {
-                let delta = timestamp_ms.saturating_sub(start_ms);
+                let rel_signed = timestamp_ms as i128 - start_ms as i128;
                 let video_key_roll = is_keyframe
                     && self.record_video
                     && track_num == self.video_track_num
                     && !self.cluster_buf.is_empty();
-                video_key_roll || delta > MAX_CLUSTER_DURATION_MS || delta > (i16::MAX as u64)
+                video_key_roll
+                    || rel_signed > MAX_CLUSTER_DURATION_MS as i128
+                    || rel_signed > i16::MAX as i128
+                    || rel_signed < i16::MIN as i128
             }
         };
 
@@ -380,7 +443,8 @@ impl NativeWebmMuxer {
             }
         };
 
-        let rel_ms = timestamp_ms.saturating_sub(start_ms).min(i16::MAX as u64) as i16;
+        let rel_ms = (timestamp_ms as i128 - start_ms as i128)
+            .clamp(i16::MIN as i128, i16::MAX as i128) as i16;
         let flags: u8 = if is_keyframe { 0x80 } else { 0x00 };
 
         let mut block = Vec::with_capacity(4 + frame_data.len());
@@ -394,16 +458,24 @@ impl NativeWebmMuxer {
 
     fn flush_cluster(&mut self) {
         if !self.cluster_buf.is_empty() {
-            write_master_elem(&mut self.output, ID_CLUSTER, &self.cluster_buf);
+            let mut framed = Vec::with_capacity(12 + self.cluster_buf.len());
+            write_master_elem(&mut framed, ID_CLUSTER, &self.cluster_buf);
+            self.sink.write_all(&framed);
             self.cluster_buf.clear();
         }
         self.cluster_start_ms = None;
     }
 
-    /// Flushes any pending cluster and returns the finalized `.webm` container bytes.
+    /// Flushes any pending cluster and returns the finalized `.webm` container bytes (empty for file sink).
     pub fn finish(mut self) -> Bytes {
         self.flush_cluster();
-        Bytes::from(self.output)
+        match self.sink {
+            MuxerSink::Memory(v) => Bytes::from(v),
+            MuxerSink::File(mut f) => {
+                let _ = f.flush();
+                Bytes::new()
+            }
+        }
     }
 
     pub fn frames_written(&self) -> u64 {
@@ -451,10 +523,13 @@ mod tests {
         write_vint_size(&mut buf, 0x7E);
         assert_eq!(buf, vec![0xFE]);
 
-        // 0x7F must bump to 2-byte VINT (never all-1s 0xFF).
         buf.clear();
         write_vint_size(&mut buf, 0x7F);
         assert_eq!(buf, vec![0x40, 0x7F]);
+
+        buf.clear();
+        write_vint_size(&mut buf, 0x00FF_FFFF_FFFF_FFFF);
+        assert_ne!(buf, SEGMENT_UNKNOWN_SIZE.to_vec());
 
         let muxer = NativeWebmMuxer::new(true, true, 640, 360, 111, 96);
         let bytes = muxer.finish();
@@ -469,11 +544,9 @@ mod tests {
     #[test]
     fn test_vp8_depacketizer_multi_packet_reassembly_and_keyframe() {
         let mut dep = Vp8Depacketizer::new();
-        // Packet 1: S=1, X=1, ext=I(15-bit PictureID)+L+T -> 1 + 1 + 2 + 1 + 1 = 6 byte header
         let p1 = vec![0x90, 0xE0, 0x80, 0x05, 0x01, 0x02, 0x30, 0x01, 0x00];
         assert!(dep.push(&p1, false).is_none());
 
-        // Packet 2: continuation, S=0, X=0 -> 1 byte header, marker=true
         let p2 = vec![0x00, 0x9D, 0x01, 0x2A, 0x10, 0x00, 0x10, 0x00];
         let (frame, is_kf) = dep.push(&p2, true).expect("complete frame");
         assert!(is_kf);
@@ -482,28 +555,39 @@ mod tests {
             vec![0x30, 0x01, 0x00, 0x9D, 0x01, 0x2A, 0x10, 0x00, 0x10, 0x00]
         );
 
-        // Interframe (bit 0 = 1)
         let p3 = vec![0x10, 0x31, 0x01, 0x00];
         let (_, is_kf_inter) = dep.push(&p3, true).expect("inter frame");
         assert!(!is_kf_inter);
     }
 
     #[test]
+    fn test_video_only_ignores_audio_pt_and_checks_partition_id() {
+        let mut muxer = NativeWebmMuxer::new(false, true, 16, 16, 111, 96);
+        muxer.push_rtp_packet(&make_rtp(111, 1, 0, true, vec![0xF8, 0xFF, 0xFE]));
+        assert_eq!(muxer.frames_written(), 0);
+
+        let mut dep = Vp8Depacketizer::new();
+        assert!(dep.push(&[0x10, 0x30, 0x01, 0x00], false).is_none());
+        let (frame, is_kf) = dep
+            .push(&[0x11, 0xAA, 0xBB], true)
+            .expect("multi-partition");
+        assert!(is_kf);
+        assert_eq!(frame, vec![0x30, 0x01, 0x00, 0xAA, 0xBB]);
+    }
+
+    #[test]
     fn test_native_webm_muxer_produces_valid_playable_webm() {
         let mut muxer = NativeWebmMuxer::new(true, true, 16, 16, 111, 96);
 
-        // Minimal VP8 keyframe (16x16 uncompressed header + zeroed frame body).
         let mut vp8_kf = vec![
             0x10, 0x30, 0x01, 0x00, 0x9D, 0x01, 0x2A, 0x10, 0x00, 0x10, 0x00,
         ];
         vp8_kf.extend(std::iter::repeat(0u8).take(64));
 
-        // Frame 1 (keyframe at t=0ms) + 2 Opus silence packets
         muxer.push_rtp_packet(&make_rtp(96, 1, 0, true, vp8_kf.clone()));
         muxer.push_rtp_packet(&make_rtp(111, 1, 0, false, vec![0xF8, 0xFF, 0xFE]));
         muxer.push_rtp_packet(&make_rtp(111, 2, 960, false, vec![0xF8, 0xFF, 0xFE]));
 
-        // Frame 2 (interframe at t=33ms) + second keyframe at t=66ms (triggers cluster roll)
         let mut vp8_inter = vec![0x10, 0x31, 0x00, 0x00];
         vp8_inter.extend(std::iter::repeat(0u8).take(32));
         muxer.push_rtp_packet(&make_rtp(96, 2, 3000, true, vp8_inter));
@@ -521,7 +605,6 @@ mod tests {
         assert!(webm.windows(4).any(|w| w == ID_CLUSTER));
         assert!(webm.windows(1).any(|w| w == ID_SIMPLE_BLOCK));
 
-        // Verify with ffprobe if installed on PATH or C:\ffmpeg\bin\ffprobe.exe.
         let ffprobe = if std::path::Path::new(r"C:\ffmpeg\bin\ffprobe.exe").exists() {
             Some(r"C:\ffmpeg\bin\ffprobe.exe")
         } else {

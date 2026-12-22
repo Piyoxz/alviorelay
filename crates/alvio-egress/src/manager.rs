@@ -44,12 +44,17 @@ impl RecordingManager {
     ) -> EgressResult<(String, Arc<MediaTap>)> {
         let room_id = config.room_id.clone();
 
-        if self.room_to_session.contains_key(&room_id) {
-            return Err(EgressError::SessionAlreadyActive(room_id.to_string()));
-        }
-
         let session_id = format!("rec_{}", Uuid::new_v4().simple());
         let started_at = current_timestamp();
+
+        match self.room_to_session.entry(room_id.clone()) {
+            dashmap::mapref::entry::Entry::Occupied(_) => {
+                return Err(EgressError::SessionAlreadyActive(room_id.to_string()));
+            }
+            dashmap::mapref::entry::Entry::Vacant(slot) => {
+                slot.insert(session_id.clone());
+            }
+        }
 
         let (tap, rx) = MediaTap::new(MediaTap::DEFAULT_QUEUE_CAPACITY);
         let status = Arc::new(RwLock::new(RecordingStatus::Active { started_at }));
@@ -63,8 +68,6 @@ impl RecordingManager {
         };
 
         self.sessions.insert(session_id.clone(), active_session);
-        self.room_to_session
-            .insert(room_id.clone(), session_id.clone());
 
         info!(
             %session_id,
@@ -85,7 +88,6 @@ impl RecordingManager {
 
         self.room_to_session.remove(&session.config.room_id);
 
-        // Close the media tap
         session.tap.close();
 
         let ended_at = current_timestamp();
@@ -186,27 +188,22 @@ mod tests {
         let room_id = RoomId::from("room-conference-1");
         let config = RecordingConfig::mp4(room_id.clone(), "conference-1.mp4");
 
-        // Start recording
         let (session_id, tap) = manager.start_recording(config.clone()).unwrap();
         assert!(manager.is_room_recording(&room_id));
         assert_eq!(manager.active_session_count(), 1);
 
-        // Cannot start duplicate session for the same room
         let dup_err = manager.start_recording(config);
         assert!(dup_err.is_err());
 
-        // Stream some packets to tap
         for i in 1..=10 {
             tap.push_packet(make_packet(i));
         }
 
-        // Check active status
         assert!(matches!(
             manager.status(&session_id),
             Some(RecordingStatus::Active { .. })
         ));
 
-        // Stop recording
         let output = manager.stop_recording(&session_id).unwrap();
         assert_eq!(output.session_id, session_id);
         assert_eq!(output.room_id, room_id);

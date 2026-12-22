@@ -111,13 +111,12 @@ impl NackGenerator {
             missing: HashMap::new(),
             max_retries,
             retry_interval,
-            max_gap: 250, // Ignore gaps larger than this (likely stream reset)
+            max_gap: 250,
         }
     }
 
     /// Process an incoming packet's sequence number and register detected gaps.
     pub fn on_packet(&mut self, seq: u16, now: Instant) {
-        // If this packet was previously marked missing, remove it from missing list
         self.missing.remove(&seq);
 
         let Some(max_seq) = self.max_seq else {
@@ -128,7 +127,6 @@ impl NackGenerator {
         if seq_gt(seq, max_seq) {
             let diff = seq.wrapping_sub(max_seq);
             if diff > 1 && diff <= self.max_gap {
-                // Gap detected: record all missing sequence numbers between (max_seq + 1) and (seq - 1)
                 let mut missing_seq = max_seq.wrapping_add(1);
                 while missing_seq != seq {
                     self.missing.entry(missing_seq).or_insert(MissingEntry {
@@ -154,7 +152,6 @@ impl NackGenerator {
                     entry.retries += 1;
                     entry.next_retry_at = now + self.retry_interval;
                 } else {
-                    // Exceeded max retries: discard packet as unrecoverable
                     to_remove.push(seq);
                 }
             }
@@ -164,15 +161,8 @@ impl NackGenerator {
             self.missing.remove(&seq);
         }
 
-        to_request.sort_unstable_by(|a, b| {
-            if a == b {
-                std::cmp::Ordering::Equal
-            } else if seq_gt(*a, *b) {
-                std::cmp::Ordering::Greater
-            } else {
-                std::cmp::Ordering::Less
-            }
-        });
+        let base = self.max_seq.unwrap_or(0).wrapping_sub(0x8000);
+        to_request.sort_unstable_by_key(|seq| seq.wrapping_sub(base));
 
         to_request
     }
@@ -223,17 +213,14 @@ mod tests {
         buffer.put(p2);
         buffer.put(p3);
 
-        // Found in buffer
         assert!(buffer.get(10).is_some());
         assert_eq!(buffer.get(10).unwrap().header.sequence_number, 10);
         assert_eq!(buffer.get(11).unwrap().header.sequence_number, 11);
         assert_eq!(buffer.get(12).unwrap().header.sequence_number, 12);
 
-        // Not in buffer
         assert!(buffer.get(13).is_none());
         assert!(buffer.get(9).is_none());
 
-        // Batch get
         let batch = buffer.get_batch(&[10, 12, 99]);
         assert_eq!(batch.len(), 2);
         assert_eq!(batch[0].header.sequence_number, 10);
@@ -242,14 +229,13 @@ mod tests {
 
     #[test]
     fn test_nack_buffer_wrap_eviction() {
-        let buffer = NackBuffer::new(64); // Capacity 64 (mask 63)
+        let buffer = NackBuffer::new(64);
 
         buffer.put(make_packet(0));
         assert!(buffer.get(0).is_some());
 
-        // Overwrite slot 0 with sequence 64
         buffer.put(make_packet(64));
-        assert!(buffer.get(0).is_none()); // Evicted
+        assert!(buffer.get(0).is_none());
         assert!(buffer.get(64).is_some());
     }
 
@@ -264,7 +250,6 @@ mod tests {
         gen.on_packet(101, now);
         assert_eq!(gen.missing_count(), 0);
 
-        // Gap: 102, 103 are missing, 104 arrives
         gen.on_packet(104, now);
         assert_eq!(gen.missing_count(), 2);
 
@@ -273,15 +258,12 @@ mod tests {
         assert!(nacks.contains(&102));
         assert!(nacks.contains(&103));
 
-        // Immediately calling again should return empty because of retry_interval
         let nacks_immediate = gen.generate_nacks(now);
         assert!(nacks_immediate.is_empty());
 
-        // Late arrival of 102 resolves it
         gen.on_packet(102, now);
         assert_eq!(gen.missing_count(), 1);
 
-        // Advance time past retry interval
         let later = now + Duration::from_millis(150);
         let nacks_later = gen.generate_nacks(later);
         assert_eq!(nacks_later, vec![103]);
@@ -293,7 +275,6 @@ mod tests {
         assert!(!seq_gt(5, 10));
         assert!(!seq_gt(10, 10));
 
-        // 16-bit wrap-around: 0 is greater than 65535
         assert!(seq_gt(0, 65535));
         assert!(seq_gt(5, 65530));
         assert!(!seq_gt(65535, 0));

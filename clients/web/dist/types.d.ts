@@ -1,4 +1,4 @@
-export type StreamKind = 'audio' | 'video';
+export type StreamKind = 'audio' | 'video' | 'screen' | 'screen_audio';
 export type StreamLayer = 'low' | 'medium' | 'high';
 export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'in_room' | 'reconnecting' | 'failed';
 export type PeerRole = 'host' | 'moderator' | 'participant' | 'viewer';
@@ -34,8 +34,38 @@ export interface CaptionEvent {
     is_final: boolean;
     timestamp_ms: number;
 }
+export type EgressEngine = 'auto' | 'native_webm' | 'ffmpeg';
+export type EgressLayout = 'single' | 'grid' | 'speaker';
+export interface PollOptionInfo {
+    index: number;
+    label: string;
+    votes: number;
+}
+export interface PollInfo {
+    id: string;
+    question: string;
+    options: PollOptionInfo[];
+    created_by_peer_id: string;
+    created_by_name: string;
+    closed: boolean;
+    total_votes: number;
+    created_at_ms: number;
+}
+export interface PinnedMessageInfo {
+    text: string;
+    pinned_by_peer_id: string;
+    pinned_by_name: string;
+    timestamp_ms: number;
+}
 export interface RecordingStartOptions {
-    format?: 'mp4' | 'webm' | 'hls';
+    format?: 'mp4' | 'webm' | 'hls' | 'rtmp';
+    engine?: EgressEngine;
+    layout?: EgressLayout;
+    gridSlots?: number;
+    width?: number;
+    height?: number;
+    rtmpUrl?: string;
+    authToken?: string;
     destinationPath?: string;
     recordAudio?: boolean;
     recordVideo?: boolean;

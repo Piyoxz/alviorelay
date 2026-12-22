@@ -1,31 +1,33 @@
 # alvio-ingress
 
-> **WHIP (WebRTC-HTTP Ingestion Protocol) HTTP endpoint for OBS Studio, vMix, and FFmpeg in AlvioRelay.**
+> **IETF WHIP ingest (`/whip/*`) and WHEP playback (`/whep/*`) routers for AlvioRelay.**
 
-[![Documentation](https://docs.rs/alvio-ingress/badge.svg)](https://docs.rs/alvio-ingress)
-[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](../../LICENSE-MIT)
+[![crates.io](https://img.shields.io/crates/v/alvio-ingress.svg)](https://crates.io/crates/alvio-ingress)
+[![docs.rs](https://docs.rs/alvio-ingress/badge.svg)](https://docs.rs/alvio-ingress)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-MIT)
 
-`alvio-ingress` implements the IETF WHIP draft specification, allowing external hardware encoders and streaming software to push live audio/video directly into an AlvioRelay room using standard HTTP POST requests.
+> **Where This Crate Fits:** Broadcast ingest & sub-second viewer playback crate wired into `alvio-relay`. For the runnable server, use **[`alvio-relay`](https://crates.io/crates/alvio-relay)**. Full setup: **[WHIP & WHEP Guide](https://github.com/Piyoxz/alviorelay/blob/main/docs/whip-guide.md)**.
 
----
+## Endpoints
 
-## Features
+- **WHIP** (OBS/vMix/FFmpeg ingest):
+  - `POST /whip/{room_id}` (`application/sdp` → `201 Created`, `Location: /whip/resource/{id}`)
+  - `PATCH /whip/resource/{resource_id}` (`application/trickle-ice-sdpfrag` → `204 No Content`)
+  - `DELETE /whip/resource/{resource_id}`
+- **WHEP** (Viewer playback):
+  - `POST /whep/{room_id}` (`application/sdp` → `201 Created`, `Location: /whep/resource/{id}`)
+  - `PATCH /whep/resource/{resource_id}` (`application/trickle-ice-sdpfrag` → `204 No Content`)
+  - `DELETE /whep/resource/{resource_id}`
 
-- **Standard WHIP Endpoint**: `POST /whip/{room_id}` accepts `application/sdp` and returns the SFU's SDP answer with HTTP `201 Created`.
-- **OBS Studio 30+ Compatibility**: Native integration without any plugins required.
-- **Resource Deletion**: `DELETE /whip/{room_id}/{session_id}` for graceful stream teardown.
-
----
+Both support constant-time Bearer token auth, CORS preflight, and direct `MediaBridge` integration.
 
 ## Installation
 
 ```toml
 [dependencies]
-alvio-ingress = "0.1.0"
+alvio-ingress = "0.4.0"
 ```
-
----
 
 ## License
 
-Dual-licensed under either Apache-2.0 or MIT.
+Dual-licensed under [Apache-2.0](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-APACHE) or [MIT](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-MIT).

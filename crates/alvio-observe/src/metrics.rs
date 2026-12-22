@@ -13,23 +13,19 @@ pub fn get_metrics() -> &'static AlvioMetrics {
 /// Implemented entirely using lock-free atomics to ensure updating counters on the
 /// hot RTP routing loop takes sub-2ns with zero lock contention.
 pub struct AlvioMetrics {
-    // Media Hot Path Counters
     pub packets_in: AtomicU64,
     pub packets_out: AtomicU64,
     pub packets_dropped: AtomicU64,
     pub bytes_in: AtomicU64,
     pub bytes_out: AtomicU64,
 
-    // Feedback & Recovery Counters
     pub nack_requests: AtomicU64,
     pub pli_requests: AtomicU64,
 
-    // Non-Media & Egress Counters
     pub data_packets: AtomicU64,
     pub webhooks_dispatched: AtomicU64,
     pub webhooks_delivered: AtomicU64,
 
-    // Active State Gauges
     pub rooms_active: AtomicU64,
     pub peers_active: AtomicU64,
     pub tracks_active: AtomicU64,
@@ -104,7 +100,6 @@ impl AlvioMetrics {
             };
         }
 
-        // Emit Hot Path Counters
         emit_counter!(
             "alvio_packets_in_total",
             "Total incoming media RTP packets received",
@@ -131,7 +126,6 @@ impl AlvioMetrics {
             bytes_out
         );
 
-        // Emit Quality & Feedback Counters
         emit_counter!(
             "alvio_nack_requests_total",
             "Total NACK packet retransmission requests handled",
@@ -143,7 +137,6 @@ impl AlvioMetrics {
             pli_requests
         );
 
-        // Emit Non-Media & Egress Counters
         emit_counter!(
             "alvio_data_packets_total",
             "Total WebRTC DataChannel packets routed",
@@ -160,7 +153,6 @@ impl AlvioMetrics {
             webhooks_delivered
         );
 
-        // Emit Active Gauges
         emit_gauge!(
             "alvio_rooms_active",
             "Number of active media rooms currently in memory",

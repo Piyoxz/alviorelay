@@ -96,6 +96,15 @@ impl RtpRouter {
         }
     }
 
+    /// Removes all consumer subscriptions owned by `peer_id` across every source.
+    pub fn remove_consumer_from_all(&self, peer_id: &PeerId) {
+        for mut entry in self.consumers.iter_mut() {
+            entry
+                .value_mut()
+                .retain(|c| &c.subscriber_peer_id != peer_id);
+        }
+    }
+
     /// Requests a dynamic Simulcast layer switch for a specific consumer.
     pub fn switch_consumer_layer(
         &self,
@@ -197,6 +206,43 @@ impl RtpRouter {
             for consumer in consumer_list.iter() {
                 if consumer.should_forward(packet_layer, is_keyframe) {
                     out.push(consumer.rewrite_packet(packet));
+                }
+            }
+        }
+    }
+
+    /// Zero-allocation steady-state hot path producing `(subscriber_peer_id, extended_seq, rewritten_packet)`.
+    pub fn route_packet_with_targets_extended_into(
+        &self,
+        packet: &AlvioRtpPacket,
+        is_keyframe: bool,
+        out: &mut Vec<(PeerId, u64, AlvioRtpPacket)>,
+    ) {
+        out.clear();
+        let packet_ssrc = packet.header.ssrc;
+
+        let primary_ssrc = self
+            .ssrc_to_primary
+            .get(&packet_ssrc)
+            .map(|r| *r)
+            .unwrap_or(packet_ssrc);
+
+        let packet_layer = if let Some(source) = self.sources.get(&primary_ssrc) {
+            source
+                .layer_for_ssrc(packet_ssrc)
+                .unwrap_or(StreamLayer::High)
+        } else {
+            StreamLayer::High
+        };
+
+        if let Some(consumer_list) = self.consumers.get(&primary_ssrc) {
+            if out.capacity() < consumer_list.len() {
+                out.reserve(consumer_list.len() - out.capacity());
+            }
+            for consumer in consumer_list.iter() {
+                if consumer.should_forward(packet_layer, is_keyframe) {
+                    let (ext_seq, rewritten) = consumer.rewrite_packet_extended(packet);
+                    out.push((consumer.subscriber_peer_id.clone(), ext_seq, rewritten));
                 }
             }
         }
@@ -349,19 +395,18 @@ mod tests {
         ));
         router.register_source(source);
 
-        // Add 2 consumers (Bob and Charlie)
         let consumer_bob = Arc::new(StreamConsumer::new(
             "sub-bob".to_string(),
             PeerId::from("bob"),
-            0x33334444, // Bob's negotiated SSRC
-            100,        // Initial sequence number for Bob
+            0x33334444,
+            100,
             StreamLayer::High,
         ));
         let consumer_charlie = Arc::new(StreamConsumer::new(
             "sub-charlie".to_string(),
             PeerId::from("charlie"),
-            0x55556666, // Charlie's negotiated SSRC
-            500,        // Initial sequence number for Charlie
+            0x55556666,
+            500,
             StreamLayer::High,
         ));
 
@@ -370,50 +415,39 @@ mod tests {
 
         assert_eq!(router.consumer_count(source_ssrc), 2);
 
-        // Simulate incoming packet from Alice (sequence number 1)
         let raw_packet = vec![
-            0x80, 0x60, 0x00, 0x01, 0x00, 0x01, 0x5F, 0x90, 0x11, 0x11, 0x22,
-            0x22, // Alice SSRC
-            0xAA, 0xBB, 0xCC, 0xDD,
+            0x80, 0x60, 0x00, 0x01, 0x00, 0x01, 0x5F, 0x90, 0x11, 0x11, 0x22, 0x22, 0xAA, 0xBB,
+            0xCC, 0xDD,
         ];
         let packet = AlvioRtpPacket::parse(Bytes::from(raw_packet)).unwrap();
 
-        // Forward through router
         let routed = router.route_packet(&packet);
         assert_eq!(routed.len(), 2);
 
-        // Bob's packet check
         assert_eq!(routed[0].header.ssrc, 0x33334444);
         assert_eq!(routed[0].header.sequence_number, 100);
         assert_eq!(routed[0].payload.as_ref(), &[0xAA, 0xBB, 0xCC, 0xDD]);
 
-        // Charlie's packet check
         assert_eq!(routed[1].header.ssrc, 0x55556666);
         assert_eq!(routed[1].header.sequence_number, 500);
         assert_eq!(routed[1].payload.as_ref(), &[0xAA, 0xBB, 0xCC, 0xDD]);
 
-        // Next packet from Alice (sequence number 2)
         let raw_packet2 = vec![
             0x80, 0x60, 0x00, 0x02, 0x00, 0x01, 0x60, 0x00, 0x11, 0x11, 0x22, 0x22, 0xEE, 0xFF,
         ];
         let packet2 = AlvioRtpPacket::parse(Bytes::from(raw_packet2)).unwrap();
         let routed2 = router.route_packet(&packet2);
 
-        // Monotonic increment for both subscribers
         assert_eq!(routed2[0].header.sequence_number, 101);
         assert_eq!(routed2[1].header.sequence_number, 501);
 
-        // Test NACK handling from source's NackBuffer:
-        // Request retransmission of packet sequence 1 and 2
         let retransmitted = router.handle_nack(source_ssrc, &[1, 2, 99]);
         assert_eq!(retransmitted.len(), 2);
         assert_eq!(retransmitted[0].header.sequence_number, 1);
         assert_eq!(retransmitted[1].header.sequence_number, 2);
 
-        // Test Keyframe Rate Limiting via Router
         let now = Instant::now();
         assert!(router.request_keyframe(source_ssrc, KeyframeKind::Pli, now));
-        // Second immediate call throttled
         assert!(!router.request_keyframe(
             source_ssrc,
             KeyframeKind::Pli,

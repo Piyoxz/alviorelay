@@ -43,11 +43,9 @@ async fn test_full_egress_recording_pipeline_with_storage() {
 
     let config = RecordingConfig::mp4(room_id.clone(), dest_filename);
 
-    // 1. Start Recording session
     let (session_id, tap) = manager.start_recording(config).unwrap();
     assert!(manager.is_room_recording(&room_id));
 
-    // 2. Setup SFU Router with Alice's video source and Bob's consumer
     let router = RtpRouter::new();
     let alice_ssrc = 1111;
     let alice_source = Arc::new(StreamSource::new(
@@ -68,32 +66,27 @@ async fn test_full_egress_recording_pipeline_with_storage() {
     ));
     router.add_consumer(alice_ssrc, bob_sub);
 
-    // 3. Simulate streaming 25 video packets
     let mut total_bytes = 0;
     for seq in 1..=25 {
         let payload = format!("video-frame-data-{seq}");
         total_bytes += payload.len() as u64;
         let pkt = make_packet(alice_ssrc, seq, &payload);
 
-        // Forward to subscribers in room
         let forwarded = router.route_packet(&pkt);
         assert_eq!(forwarded.len(), 1);
 
-        // Tap simultaneously captures out-of-band
         tap.push_packet(pkt);
     }
 
     assert_eq!(tap.packets_captured(), 25);
     assert_eq!(tap.bytes_captured(), total_bytes);
 
-    // 4. Stop Recording session
     let output = manager.stop_recording(&session_id).unwrap();
     assert_eq!(output.packets_captured, 25);
     assert_eq!(output.bytes_captured, total_bytes);
     assert_eq!(output.format, OutputFormat::Mp4);
     assert!(!manager.is_room_recording(&room_id));
 
-    // 5. Store the recorded asset into StorageBackend
     let dummy_video_file = Bytes::from_static(b"RIFF-simulated-encoded-mp4-video-container");
     let stored_meta = storage
         .put(&output.destination_path, dummy_video_file.clone())
@@ -106,7 +99,6 @@ async fn test_full_egress_recording_pipeline_with_storage() {
     let fetched = storage.get(dest_filename).await.unwrap();
     assert_eq!(fetched, dummy_video_file);
 
-    // Clean up
     storage.delete(dest_filename).await.unwrap();
     assert!(!storage.exists(dest_filename).await.unwrap());
 }

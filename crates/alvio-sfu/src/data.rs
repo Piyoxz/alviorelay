@@ -138,7 +138,6 @@ impl DataRouter {
             let peer_id = peer_entry.key();
             if *peer_id != message.sender_peer_id {
                 let subscriptions = peer_entry.value();
-                // If peer is subscribed to this label, or if peer has no explicit filters (all channels)
                 if subscriptions.is_empty() || subscriptions.contains(&message.label) {
                     recipients.push(peer_id.clone());
                 }
@@ -205,28 +204,21 @@ mod tests {
         router.register_peer(bob.clone());
         router.register_peer(charlie.clone());
 
-        // Alice and Bob subscribe to "chat"
         router.subscribe(&alice, "chat");
         router.subscribe(&bob, "chat");
 
-        // Charlie only subscribes to "cursor"
         router.subscribe(&charlie, "cursor");
 
-        // Alice sends a message on "chat"
         let msg = DataMessage::text(alice.clone(), "chat", "Hello Bob!");
         let recipients = router.route_broadcast(&msg);
 
-        // Bob should receive it; Alice (sender) and Charlie (wrong topic) should not
         assert_eq!(recipients, vec![bob.clone()]);
 
-        // Charlie sends a cursor update
         let cursor_msg = DataMessage::binary(charlie.clone(), "cursor", vec![0x01, 0x02]);
         let cursor_recipients = router.route_broadcast(&cursor_msg);
 
-        // Neither Alice nor Bob subscribed to cursor -> empty recipients
         assert!(cursor_recipients.is_empty());
 
-        // Now Bob subscribes to "cursor" as well
         router.subscribe(&bob, "cursor");
         let cursor_recipients_2 = router.route_broadcast(&cursor_msg);
         assert_eq!(cursor_recipients_2, vec![bob.clone()]);

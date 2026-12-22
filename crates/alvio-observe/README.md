@@ -1,45 +1,36 @@
 # alvio-observe
 
-> **Structured logging, Prometheus metrics collection, and health probes for AlvioRelay WebRTC SFU.**
+> **Lock-free Prometheus metrics, structured tracing, and health probes for AlvioRelay.**
 
 [![crates.io](https://img.shields.io/crates/v/alvio-observe.svg)](https://crates.io/crates/alvio-observe)
-[![Documentation](https://docs.rs/alvio-observe/badge.svg)](https://docs.rs/alvio-observe)
-[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](../../LICENSE-MIT)
+[![docs.rs](https://docs.rs/alvio-observe/badge.svg)](https://docs.rs/alvio-observe)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-MIT)
 
-`alvio-observe` provides observability infrastructure for AlvioRelay, exposing Prometheus-compatible metrics (`/metrics`) and standardized health probes (`/health` and `/ready`).
-
----
-
-## Features
-
-- **Prometheus Metrics Exporter**: Tracks active rooms, connected peers, packet loss ratio, inbound/outbound bitrates, and keyframe/NACK requests.
-- **Lock-Free Atomic Counters**: Zero mutex contention when updating high-frequency telemetry on the media hot path.
-- **Kubernetes Health Probes**: Ready-to-use `/health` (liveness) and `/ready` (readiness) Axum route handlers.
-- **Structured Tracing**: JSON and compact ANSI log formatting using `tracing-subscriber`.
-
----
+> **Where This Crate Fits:** Telemetry and Kubernetes health handlers (`/health`, `/ready`, `/metrics`). For the full server, use **[`alvio-relay`](https://crates.io/crates/alvio-relay)**. See **[Observability Guide](https://github.com/Piyoxz/alviorelay/blob/main/docs/observability.md)** and **[Crates Guide](https://github.com/Piyoxz/alviorelay/blob/main/docs/CRATES_GUIDE.md)**.
 
 ## Installation
 
 ```toml
 [dependencies]
-alvio-observe = "0.1.0"
+alvio-observe = "0.4.0"
 ```
 
----
+## Exported Metrics
 
-## Metric Catalog
+- Counters: `alvio_packets_in_total`, `alvio_packets_out_total`, `alvio_packets_dropped_total`, `alvio_bytes_in_total`, `alvio_bytes_out_total`, `alvio_nack_requests_total`, `alvio_pli_requests_total`, `alvio_data_packets_total`, `alvio_webhooks_dispatched_total`, `alvio_webhooks_delivered_total`.
+- Gauges: `alvio_rooms_active`, `alvio_peers_active`, `alvio_tracks_active`, `alvio_recordings_active`, `alvio_whip_sessions_active`.
 
-| Metric Name | Type | Description |
-| :--- | :--- | :--- |
-| `alvio_active_rooms` | Gauge | Currently active conference rooms |
-| `alvio_active_peers` | Gauge | Total WebRTC participants connected |
-| `alvio_rtp_packets_in_total` | Counter | Cumulative inbound RTP media packets |
-| `alvio_rtp_packets_out_total` | Counter | Cumulative outbound forwarded RTP packets |
-| `alvio_packet_loss_ratio` | Gauge | Current packet loss percentage across sessions |
+## Quick Example
 
----
+```rust
+use alvio_observe::{get_metrics, init_telemetry};
+
+init_telemetry("info")?;
+get_metrics().record_packet_in(1200);
+let prom = get_metrics().render_prometheus();
+assert!(prom.contains("alvio_packets_in_total"));
+```
 
 ## License
 
-Dual-licensed under either Apache-2.0 or MIT.
+Dual-licensed under [Apache-2.0](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-APACHE) or [MIT](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-MIT).

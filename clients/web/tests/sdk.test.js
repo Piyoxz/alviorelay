@@ -47,7 +47,8 @@ test('buildSimulcastEncodings returns 3-layer q/h/f or single f', () => {
 
   const single = buildSimulcastEncodings(false);
   assert.equal(single.length, 1);
-  assert.equal(single[0].rid, 'f');
+  assert.equal(single[0].rid, undefined);
+  assert.equal(single[0].active, true);
 });
 
 test('computeMosScore and classifyQuality behave realistically', () => {
@@ -79,7 +80,6 @@ test('AlvioCaptionController tracks history cap and exports SRT/TXT cleanly', ()
     onCaption: (entry) => received.push(entry),
   });
 
-  // Interim captions emit live but are excluded from finalized transcript.
   cc.pushExternalCaption({
     peerId: 'p1',
     peerName: 'Alice',
@@ -140,17 +140,14 @@ test('AlvioE2eeManager encrypts/decrypts chat and SFrame media frames with tampe
   const kidB = await bob.setRoomPassphrase('room-e2ee', 'RahasiaTim2026!');
   assert.equal(kidA, kidB);
 
-  // Encrypted chat round-trip
   const enc = await alice.encryptText('Rapat rahasia jam 10 pagi 🔒');
   const dec = await bob.decryptText(enc);
   assert.equal(dec, 'Rapat rahasia jam 10 pagi 🔒');
 
-  // Wrong passphrase fails decryption cleanly
   const eve = new AlvioE2eeManager();
   await eve.setRoomPassphrase('room-e2ee', 'SalahPassword!');
   await assert.rejects(() => eve.decryptText(enc));
 
-  // SFrame media frame round-trip + tamper rejection
   const frame = new Uint8Array([0x96, 0x01, 0x02, 0x03, 0x04, 0x55, 0xaa]);
   const sframe = await alice.encryptMediaFrame(frame, 42);
   assert.ok(sframe.byteLength === frame.byteLength + 5 + 16);
@@ -168,18 +165,14 @@ test('AlvioWhiteboardController manages ops, undo, clear, snapshot, and history 
   wb.applyOp({ id: '2', peer_id: 'b', kind: 'rect', payload: { from: [1, 1], to: [10, 10] }, timestamp_ms: 2 });
   wb.applyOp({ id: '3', peer_id: 'a', kind: 'line', payload: { from: [0, 0], to: [3, 4] }, timestamp_ms: 3 });
 
-  // Capped at maxHistory = 2
   assert.deepEqual(wb.getOps().map((o) => o.id), ['2', '3']);
 
-  // Undo only removes last op belonging to peer 'a'
   wb.undoLocal('a');
   assert.deepEqual(wb.getOps().map((o) => o.id), ['2']);
 
-  // Clear wipes history
   wb.clear('a');
   assert.equal(wb.getOps().length, 0);
 
-  // Snapshot restores late-joiner state
   wb.applySnapshot([
     { id: 's1', peer_id: 'x', kind: 'stroke', payload: {}, timestamp_ms: 10 },
     { id: 's2', peer_id: 'y', kind: 'cursor', payload: {}, timestamp_ms: 11 },
@@ -207,7 +200,52 @@ test('AlvioRoom exposes v0.3.0 moderation, breakout, E2EE, and whiteboard APIs',
     'announceE2eeKey',
     'sendWhiteboardOp',
     'requestWhiteboardSync',
+    'createPoll',
+    'votePoll',
+    'closePoll',
+    'requestPollsSync',
+    'setSpotlight',
+    'pinMessage',
+    'unpinMessage',
+    'sendLobbyMessage',
   ]) {
     assert.equal(typeof room[method], 'function', `Missing AlvioRoom.${method}`);
+  }
+});
+
+test('AlvioE2eeManager passes frames through after clear()', async () => {
+  const e2ee = new AlvioE2eeManager();
+  await e2ee.setRoomPassphrase('room-clear', 'SecretPass!');
+  let transformFn = null;
+  const sender = {
+    createEncodedStreams() {
+      return {
+        readable: {
+          pipeThrough(t) {
+            transformFn = t.transform;
+            return { pipeTo: () => Promise.resolve() };
+          },
+        },
+        writable: {},
+      };
+    },
+  };
+  const fakePc = { getSenders: () => [sender], getReceivers: () => [] };
+  const origTransformStream = globalThis.TransformStream;
+  globalThis.TransformStream = class {
+    constructor(spec) {
+      this.transform = spec.transform;
+    }
+  };
+  try {
+    assert.equal(e2ee.attachToPeerConnection(fakePc), true);
+    e2ee.clear();
+    const out = [];
+    const chunk = { data: new Uint8Array([1, 2, 3, 4]).buffer };
+    await transformFn(chunk, { enqueue: (c) => out.push(c) });
+    assert.equal(out.length, 1);
+    assert.deepEqual(Array.from(new Uint8Array(out[0].data)), [1, 2, 3, 4]);
+  } finally {
+    globalThis.TransformStream = origTransformStream;
   }
 });

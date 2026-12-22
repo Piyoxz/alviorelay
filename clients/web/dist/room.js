@@ -17,6 +17,9 @@ class AlvioRoom {
     tracks = new Map();
     localTracks = new Map();
     localSenders = new Map();
+    subscribedTransceivers = new Map();
+    pendingRemoteCandidates = [];
+    offerChain = Promise.resolve();
     listeners = new Map();
     e2ee = new e2ee_js_1.AlvioE2eeManager();
     lastPeerName = 'Participant';
@@ -79,9 +82,19 @@ class AlvioRoom {
         if (typeof RTCPeerConnection === 'undefined') {
             return null;
         }
-        const pc = new RTCPeerConnection({
+        const baseConfig = {
             iceServers: this.options.iceServers ?? [{ urls: 'stun:stun.l.google.com:19302' }],
-        });
+        };
+        let pc;
+        try {
+            pc = new RTCPeerConnection({
+                ...baseConfig,
+                encodedInsertableStreams: true,
+            });
+        }
+        catch {
+            pc = new RTCPeerConnection(baseConfig);
+        }
         pc.onicecandidate = (event) => {
             if (event.candidate) {
                 try {
@@ -92,7 +105,6 @@ class AlvioRoom {
                     });
                 }
                 catch {
-                    // Signaling socket may already be closed.
                 }
             }
         };
@@ -114,17 +126,35 @@ class AlvioRoom {
         });
         return pc;
     }
-    async negotiateOffer(offerOptions) {
-        const pc = this.ensurePeerConnection();
-        if (!pc)
+    async drainPendingCandidates(pc) {
+        if (!pc.remoteDescription || this.pendingRemoteCandidates.length === 0)
             return;
-        const offer = await pc.createOffer(offerOptions);
-        const tunedSdp = (0, sdp_js_1.optimizeOpusSdp)(offer.sdp ?? '', {
-            fec: this.options.opusFec ?? true,
-            dtx: this.options.opusDtx ?? true,
-        });
-        await pc.setLocalDescription({ type: 'offer', sdp: tunedSdp });
-        this.signaling.send('offer', { sdp: tunedSdp });
+        const queued = this.pendingRemoteCandidates.splice(0, this.pendingRemoteCandidates.length);
+        for (const candidate of queued) {
+            try {
+                await pc.addIceCandidate(candidate);
+            }
+            catch (err) {
+                this.emit('error', { code: 'ICE_CANDIDATE_ERROR', message: String(err) });
+            }
+        }
+    }
+    negotiateOffer(offerOptions) {
+        const run = async () => {
+            const pc = this.ensurePeerConnection();
+            if (!pc)
+                return;
+            const offer = await pc.createOffer(offerOptions);
+            const tunedSdp = (0, sdp_js_1.optimizeOpusSdp)(offer.sdp ?? '', {
+                fec: this.options.opusFec ?? true,
+                dtx: this.options.opusDtx ?? true,
+            });
+            await pc.setLocalDescription({ type: 'offer', sdp: tunedSdp });
+            this.signaling.send('offer', { sdp: tunedSdp });
+        };
+        const next = this.offerChain.then(run, run);
+        this.offerChain = next.catch(() => { });
+        return next;
     }
     setupSignalingListeners() {
         this.signaling.on('ack', (payload) => {
@@ -145,6 +175,9 @@ class AlvioRoom {
             }
             this.ensurePeerConnection();
             this.setState('in_room');
+            if (this.localSenders.size > 0) {
+                void this.negotiateOffer().catch(() => { });
+            }
             this.emit('roomJoined', {
                 roomId: payload.room_id,
                 peers: this.getPeers(),
@@ -157,6 +190,7 @@ class AlvioRoom {
                 return;
             try {
                 await pc.setRemoteDescription({ type: 'offer', sdp: payload.sdp });
+                await this.drainPendingCandidates(pc);
                 const answer = await pc.createAnswer();
                 const tunedSdp = (0, sdp_js_1.optimizeOpusSdp)(answer.sdp ?? '', {
                     fec: this.options.opusFec ?? true,
@@ -175,21 +209,29 @@ class AlvioRoom {
                 return;
             try {
                 await pc.setRemoteDescription({ type: 'answer', sdp: payload.sdp });
+                await this.drainPendingCandidates(pc);
             }
             catch (err) {
                 this.emit('error', { code: 'SDP_REMOTE_ANSWER_ERROR', message: String(err) });
             }
         });
         this.signaling.on('remote_candidate', async (payload) => {
-            const pc = this.pc;
-            if (!pc || !payload?.candidate)
+            if (!payload?.candidate)
                 return;
+            const candidateInit = {
+                candidate: payload.candidate,
+                sdpMid: payload.sdp_mid ?? null,
+                sdpMLineIndex: payload.sdp_mline_index ?? null,
+            };
+            const pc = this.pc;
+            if (!pc || !pc.remoteDescription) {
+                if (this.pendingRemoteCandidates.length < 128) {
+                    this.pendingRemoteCandidates.push(candidateInit);
+                }
+                return;
+            }
             try {
-                await pc.addIceCandidate({
-                    candidate: payload.candidate,
-                    sdpMid: payload.sdp_mid ?? null,
-                    sdpMLineIndex: payload.sdp_mline_index ?? null,
-                });
+                await pc.addIceCandidate(candidateInit);
             }
             catch (err) {
                 this.emit('error', { code: 'ICE_CANDIDATE_ERROR', message: String(err) });
@@ -234,6 +276,12 @@ class AlvioRoom {
             this.emit('captionReceived', payload);
         });
         this.signaling.on('peer_kicked', (payload) => {
+            this.closePeerConnection();
+            this.e2ee.clear();
+            this.roomId = null;
+            this.peers.clear();
+            this.tracks.clear();
+            this.setState('connected');
             this.emit('peerKicked', payload);
         });
         this.signaling.on('mute_requested', (payload) => {
@@ -279,7 +327,6 @@ class AlvioRoom {
                     return;
                 }
                 catch {
-                    // Emit raw encrypted envelope if passphrase differs.
                 }
             }
             this.emit('encryptedMessageReceived', { ...payload, decrypted: false });
@@ -292,6 +339,27 @@ class AlvioRoom {
         });
         this.signaling.on('whiteboard_snapshot', (payload) => {
             this.emit('whiteboardSnapshot', payload?.ops || []);
+        });
+        this.signaling.on('poll_created', (payload) => {
+            this.emit('pollCreated', payload?.poll);
+        });
+        this.signaling.on('poll_updated', (payload) => {
+            this.emit('pollUpdated', payload?.poll);
+        });
+        this.signaling.on('poll_closed', (payload) => {
+            this.emit('pollClosed', payload);
+        });
+        this.signaling.on('polls_snapshot', (payload) => {
+            this.emit('pollsSnapshot', payload?.polls || []);
+        });
+        this.signaling.on('spotlight_updated', (payload) => {
+            this.emit('spotlightUpdated', payload);
+        });
+        this.signaling.on('pinned_message_updated', (payload) => {
+            this.emit('pinnedMessageUpdated', payload?.message ?? null);
+        });
+        this.signaling.on('lobby_message_received', (payload) => {
+            this.emit('lobbyMessageReceived', payload);
         });
         this.signaling.on('error', (payload) => {
             this.emit('error', payload);
@@ -319,6 +387,11 @@ class AlvioRoom {
         });
     }
     async switchRoom(targetRoomId) {
+        this.closePeerConnection();
+        this.e2ee.clear();
+        this.peers.clear();
+        this.tracks.clear();
+        this.roomId = null;
         await this.join(targetRoomId, this.lastPeerName, this.lastMetadata);
     }
     kickPeer(targetPeerId, reason) {
@@ -389,6 +462,33 @@ class AlvioRoom {
     requestWhiteboardSync() {
         this.signaling.send('whiteboard_sync_request');
     }
+    createPoll(question, options) {
+        this.signaling.send('create_poll', { question, options });
+    }
+    votePoll(pollId, optionIndex) {
+        this.signaling.send('vote_poll', { poll_id: pollId, option_index: optionIndex });
+    }
+    closePoll(pollId) {
+        this.signaling.send('close_poll', { poll_id: pollId });
+    }
+    requestPollsSync() {
+        this.signaling.send('polls_sync_request');
+    }
+    setSpotlight(peerId) {
+        this.signaling.send('set_spotlight', { peer_id: peerId });
+    }
+    pinMessage(text) {
+        this.signaling.send('pin_message', { text });
+    }
+    unpinMessage() {
+        this.signaling.send('unpin_message');
+    }
+    sendLobbyMessage(text, targetPeerId) {
+        this.signaling.send('send_lobby_message', {
+            target_peer_id: targetPeerId ?? null,
+            text,
+        });
+    }
     async publishTrack(track, options) {
         const kind = track.kind === 'video' ? 'video' : 'audio';
         const source = options?.source || (kind === 'video' ? 'camera' : 'microphone');
@@ -417,10 +517,6 @@ class AlvioRoom {
             layers,
         });
     }
-    /**
-     * Swaps an active outbound track in-place without SDP renegotiation (ideal for live
-     * Virtual Background / AR or RNNoise Audio Studio toggling).
-     */
     async replaceLocalTrack(source, nextTrack) {
         const sender = this.localSenders.get(source);
         if (!sender)
@@ -430,12 +526,50 @@ class AlvioRoom {
         return true;
     }
     async unpublishTrack(trackId) {
+        let matchedKey = null;
+        if (this.localSenders.has(trackId) || this.localTracks.has(trackId)) {
+            matchedKey = trackId;
+        }
+        else {
+            for (const [source, track] of this.localTracks.entries()) {
+                if (track.id === trackId) {
+                    matchedKey = source;
+                    break;
+                }
+            }
+        }
+        if (matchedKey) {
+            const sender = this.localSenders.get(matchedKey);
+            if (sender && this.pc && typeof this.pc.removeTrack === 'function') {
+                try {
+                    this.pc.removeTrack(sender);
+                }
+                catch {
+                }
+            }
+            this.localSenders.delete(matchedKey);
+            this.localTracks.delete(matchedKey);
+            if (this.state === 'in_room') {
+                await this.negotiateOffer().catch(() => { });
+            }
+        }
         this.signaling.send('unpublish_track', {
             track_id: trackId,
         });
-        this.localTracks.delete(trackId);
     }
     async subscribe(trackId, options) {
+        const info = this.tracks.get(trackId);
+        const pc = this.ensurePeerConnection();
+        if (pc &&
+            typeof pc.addTransceiver === 'function' &&
+            !this.subscribedTransceivers.has(trackId)) {
+            const kind = info?.kind === 'audio' || info?.kind === 'screen_audio' ? 'audio' : 'video';
+            const transceiver = pc.addTransceiver(kind, { direction: 'recvonly' });
+            this.subscribedTransceivers.set(trackId, transceiver);
+            if (this.state === 'in_room') {
+                await this.negotiateOffer().catch(() => { });
+            }
+        }
         this.signaling.send('subscribe', {
             track_id: trackId,
             preferred_layer: options?.preferredLayer,
@@ -469,12 +603,22 @@ class AlvioRoom {
             throw new Error('Cannot start recording before joining a room');
         }
         const base = apiBaseUrl.replace(/\/$/, '');
+        const headers = { 'Content-Type': 'application/json' };
+        if (options?.authToken) {
+            headers['Authorization'] = `Bearer ${options.authToken}`;
+        }
         const resp = await fetch(`${base}/api/egress/start`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             body: JSON.stringify({
                 room_id: this.roomId,
-                format: options?.format ?? 'mp4',
+                format: options?.format ?? 'webm',
+                engine: options?.engine,
+                layout: options?.layout,
+                grid_slots: options?.gridSlots,
+                width: options?.width,
+                height: options?.height,
+                rtmp_url: options?.rtmpUrl,
                 destination_path: options?.destinationPath,
                 record_audio: options?.recordAudio ?? true,
                 record_video: options?.recordVideo ?? true,
@@ -486,11 +630,15 @@ class AlvioRoom {
         }
         return data;
     }
-    async stopRecording(apiBaseUrl, sessionId) {
+    async stopRecording(apiBaseUrl, sessionId, authToken) {
         const base = apiBaseUrl.replace(/\/$/, '');
+        const headers = { 'Content-Type': 'application/json' };
+        if (authToken) {
+            headers['Authorization'] = `Bearer ${authToken}`;
+        }
         const resp = await fetch(`${base}/api/egress/stop`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             body: JSON.stringify({ session_id: sessionId }),
         });
         const data = await resp.json().catch(() => ({}));
@@ -506,10 +654,13 @@ class AlvioRoom {
             this.pc = null;
         }
         this.localSenders.clear();
+        this.subscribedTransceivers.clear();
+        this.pendingRemoteCandidates = [];
     }
     async leave() {
         this.signaling.send('leave');
         this.closePeerConnection();
+        this.e2ee.clear();
         this.roomId = null;
         this.peers.clear();
         this.tracks.clear();
@@ -518,6 +669,7 @@ class AlvioRoom {
     }
     disconnect() {
         this.closePeerConnection();
+        this.e2ee.clear();
         this.signaling.close();
         this.roomId = null;
         this.selfPeerId = null;

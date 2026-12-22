@@ -71,7 +71,6 @@ fn test_anti_lag_sfu_end_to_end_pipeline() {
     );
     assert_eq!(plan.decisions[2], (charlie, SubscriptionDecision::Paused));
 
-    // Apply decisions to RtpRouter with zero-alloc hot path & pause/resume.
     let router = RtpRouter::new();
     let source = Arc::new(StreamSource::new(
         TrackId::from("trk-bob"),
@@ -108,7 +107,6 @@ fn test_anti_lag_sfu_end_to_end_pipeline() {
     assert_eq!(targeted.len(), 1);
     assert_eq!(targeted[0].0, viewer);
 
-    // Hysteresis BWE & quality tracker.
     let bwe = BweController::new(1_500_000);
     let bwe_cfg = AdaptiveBweConfig::default();
     assert_eq!(

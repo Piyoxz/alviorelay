@@ -94,15 +94,12 @@ mod tests {
         assert!(!controller.is_draining());
         assert!(controller.can_accept_new_room());
 
-        // Start drain
         assert!(controller.start_drain());
         assert!(controller.is_draining());
         assert!(!controller.can_accept_new_room());
 
-        // Starting drain second time returns false (already draining)
         assert!(!controller.start_drain());
 
-        // Simulate active room drain
         let rooms = Arc::new(AtomicUsize::new(2));
         let rooms_clone = Arc::clone(&rooms);
 

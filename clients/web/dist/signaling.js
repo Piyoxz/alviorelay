@@ -4,8 +4,11 @@ exports.SignalingClient = void 0;
 class SignalingClient {
     ws = null;
     url = '';
+    token;
+    clientVersion = 'web-0.4.0';
     listeners = new Map();
     pingIntervalTimer = null;
+    reconnectTimer = null;
     isIntentionalClose = false;
     reconnectAttempts = 0;
     maxReconnectAttempts = 5;
@@ -35,28 +38,51 @@ class SignalingClient {
             }
         }
     }
-    async connect(url, token, clientVersion = 'web-0.1.0') {
+    async connect(url, token, clientVersion = 'web-0.4.0') {
         this.url = url;
+        this.token = token;
+        this.clientVersion = clientVersion;
         this.isIntentionalClose = false;
-        return new Promise((resolve, reject) => {
+        this.clearReconnectTimer();
+        if (this.ws) {
+            const prev = this.ws;
+            prev.onopen = null;
+            prev.onmessage = null;
+            prev.onerror = null;
+            prev.onclose = null;
             try {
-                this.ws = new WebSocket(url);
+                prev.close();
+            }
+            catch {
+            }
+            this.ws = null;
+        }
+        return new Promise((resolve, reject) => {
+            let settled = false;
+            let ws;
+            try {
+                ws = new WebSocket(url);
+                this.ws = ws;
             }
             catch (err) {
                 return reject(err);
             }
-            this.ws.onopen = () => {
+            ws.onopen = () => {
+                if (this.ws !== ws)
+                    return;
+                settled = true;
                 this.reconnectAttempts = 0;
                 this.startHeartbeat();
-                // Send initial Connect handshake
                 this.send('connect', {
-                    token,
-                    client_version: clientVersion,
+                    token: this.token,
+                    client_version: this.clientVersion,
                 });
                 this.emit('open');
                 resolve();
             };
-            this.ws.onmessage = (event) => {
+            ws.onmessage = (event) => {
+                if (this.ws !== ws)
+                    return;
                 try {
                     const envelope = JSON.parse(event.data);
                     this.emit('message', envelope);
@@ -68,19 +94,34 @@ class SignalingClient {
                     console.warn('[SignalingClient] Failed to parse signaling message:', err);
                 }
             };
-            this.ws.onerror = (err) => {
+            ws.onerror = (err) => {
+                if (this.ws !== ws)
+                    return;
                 this.emit('error', err);
+                if (!settled) {
+                    settled = true;
+                    reject(err instanceof Error ? err : new Error('[SignalingClient] WebSocket connection error'));
+                }
             };
-            this.ws.onclose = () => {
+            ws.onclose = () => {
+                if (this.ws !== ws)
+                    return;
                 this.stopHeartbeat();
+                this.ws = null;
                 this.emit('close');
+                if (!settled) {
+                    settled = true;
+                    reject(new Error('[SignalingClient] WebSocket closed before opening'));
+                }
                 if (!this.isIntentionalClose && this.reconnectAttempts < this.maxReconnectAttempts) {
                     this.reconnectAttempts++;
                     const backoff = Math.min(1000 * Math.pow(2, this.reconnectAttempts), 10000);
                     this.emit('reconnecting', { attempt: this.reconnectAttempts, delayMs: backoff });
-                    setTimeout(() => {
+                    this.clearReconnectTimer();
+                    this.reconnectTimer = setTimeout(() => {
+                        this.reconnectTimer = null;
                         if (!this.isIntentionalClose) {
-                            this.connect(this.url).catch(() => { });
+                            this.connect(this.url, this.token, this.clientVersion).catch(() => { });
                         }
                     }, backoff);
                 }
@@ -113,12 +154,24 @@ class SignalingClient {
             this.pingIntervalTimer = null;
         }
     }
+    clearReconnectTimer() {
+        if (this.reconnectTimer !== null) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+        }
+    }
     close() {
         this.isIntentionalClose = true;
+        this.clearReconnectTimer();
         this.stopHeartbeat();
         if (this.ws) {
-            this.ws.close();
+            const ws = this.ws;
             this.ws = null;
+            ws.onopen = null;
+            ws.onmessage = null;
+            ws.onerror = null;
+            ws.onclose = null;
+            ws.close();
         }
     }
 }

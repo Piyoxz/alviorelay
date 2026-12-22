@@ -38,6 +38,7 @@ class AlvioNoiseGateProcessor extends AudioWorkletProcessor {
     const enabled = parameters.enabled[0] > 0.5;
     const thresholdLin = Math.pow(10, parameters.thresholdDb[0] / 20);
     const ch0 = input[0];
+    if (!ch0 || ch0.length === 0) return true;
     let sumSq = 0;
     for (let i = 0; i < ch0.length; i++) sumSq += ch0[i] * ch0[i];
     const rms = Math.sqrt(sumSq / Math.max(1, ch0.length));
@@ -55,24 +56,25 @@ class AlvioNoiseGateProcessor extends AudioWorkletProcessor {
       }
     }
     const coeff = target > this.gain ? 0.35 : 0.06;
+    const startGain = this.gain;
+    let endGain = startGain;
     for (let ch = 0; ch < output.length; ch++) {
       const inBuf = input[ch] || ch0;
       const outBuf = output[ch];
+      let g = startGain;
       for (let i = 0; i < outBuf.length; i++) {
-        this.gain += coeff * (target - this.gain);
-        outBuf[i] = inBuf[i] * this.gain;
+        g += coeff * (target - g);
+        outBuf[i] = inBuf[i] * g;
       }
+      if (ch === 0) endGain = g;
     }
+    this.gain = endGain;
     return true;
   }
 }
 registerProcessor('alvio-noise-gate-processor', AlvioNoiseGateProcessor);
 `;
 
-/**
- * Browser-side 48 kHz Studio Voice DSP chain with optional RNNoise WASM AudioWorklet
- * and zero-CDN inline AudioWorklet fallback.
- */
 export class AlvioAudioProcessor {
   private ctx: AudioContext | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
@@ -88,6 +90,7 @@ export class AlvioAudioProcessor {
   private engine: AudioEngineName = 'webaudio-dsp';
   private options: AudioProcessorOptions;
   private workletBlobUrl: string | null = null;
+  private startToken = 0;
 
   constructor(options: AudioProcessorOptions = {}) {
     this.options = options;
@@ -104,31 +107,36 @@ export class AlvioAudioProcessor {
 
   public async start(inputStream: MediaStream): Promise<MediaStream> {
     this.destroy();
+    const token = ++this.startToken;
 
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    this.ctx = new AudioCtx({ sampleRate: this.options.sampleRate ?? 48000 });
-    this.source = this.ctx.createMediaStreamSource(inputStream);
+    const ctx = new AudioCtx({ sampleRate: this.options.sampleRate ?? 48000 });
+    this.ctx = ctx;
+    this.source = ctx.createMediaStreamSource(inputStream);
 
-    this.highpass = this.ctx.createBiquadFilter();
+    this.highpass = ctx.createBiquadFilter();
     this.highpass.type = 'highpass';
 
-    this.presence = this.ctx.createBiquadFilter();
+    this.presence = ctx.createBiquadFilter();
     this.presence.type = 'peaking';
     this.presence.frequency.value = 3200;
     this.presence.Q.value = 1.0;
 
-    this.compressor = this.ctx.createDynamicsCompressor();
-    this.analyser = this.ctx.createAnalyser();
+    this.compressor = ctx.createDynamicsCompressor();
+    this.analyser = ctx.createAnalyser();
     this.analyser.fftSize = 512;
-    this.destination = this.ctx.createMediaStreamDestination();
+    this.destination = ctx.createMediaStreamDestination();
 
     let middleNode: AudioNode = this.highpass;
 
-    if (this.ctx.audioWorklet) {
+    if (ctx.audioWorklet) {
       if (this.options.rnnoiseWorkletUrl) {
         try {
-          await this.ctx.audioWorklet.addModule(this.options.rnnoiseWorkletUrl);
-          this.workletNode = new AudioWorkletNode(this.ctx, 'rnnoise-processor', {
+          await ctx.audioWorklet.addModule(this.options.rnnoiseWorkletUrl);
+          if (this.startToken !== token || this.ctx !== ctx) {
+            return inputStream;
+          }
+          this.workletNode = new AudioWorkletNode(ctx, 'rnnoise-processor', {
             processorOptions: { wasmUrl: this.options.rnnoiseWasmUrl },
           });
           this.engine = 'rnnoise-wasm';
@@ -137,18 +145,32 @@ export class AlvioAudioProcessor {
         }
       }
 
+      if (this.startToken !== token || this.ctx !== ctx) {
+        return inputStream;
+      }
+
       if (!this.workletNode) {
         try {
           const blob = new Blob([INLINE_DSP_WORKLET_CODE], { type: 'application/javascript' });
-          this.workletBlobUrl = URL.createObjectURL(blob);
-          await this.ctx.audioWorklet.addModule(this.workletBlobUrl);
-          this.workletNode = new AudioWorkletNode(this.ctx, 'alvio-noise-gate-processor');
+          const blobUrl = URL.createObjectURL(blob);
+          this.workletBlobUrl = blobUrl;
+          await ctx.audioWorklet.addModule(blobUrl);
+          if (this.startToken !== token || this.ctx !== ctx) {
+            URL.revokeObjectURL(blobUrl);
+            if (this.workletBlobUrl === blobUrl) this.workletBlobUrl = null;
+            return inputStream;
+          }
+          this.workletNode = new AudioWorkletNode(ctx, 'alvio-noise-gate-processor');
           this.engine = 'webaudio-dsp-worklet';
         } catch {
           this.workletNode = null;
           this.engine = 'webaudio-dsp';
         }
       }
+    }
+
+    if (this.startToken !== token || this.ctx !== ctx) {
+      return inputStream;
     }
 
     this.source.connect(this.highpass);
@@ -164,11 +186,11 @@ export class AlvioAudioProcessor {
     this.applyProfile();
     this.startMeter();
 
-    if (this.ctx.state === 'suspended') {
-      await this.ctx.resume().catch(() => {});
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
     }
 
-    return this.destination.stream;
+    return this.destination?.stream ?? inputStream;
   }
 
   public setProfile(profile: AudioStudioProfile): void {
@@ -203,7 +225,6 @@ export class AlvioAudioProcessor {
       this.compressor.threshold.setTargetAtTime(-12, now, 0.02);
       this.compressor.ratio.setTargetAtTime(1.5, now, 0.02);
     } else {
-      // studio
       this.highpass.frequency.setTargetAtTime(85, now, 0.02);
       this.presence.gain.setTargetAtTime(2.0, now, 0.02);
       this.compressor.threshold.setTargetAtTime(-18, now, 0.02);
@@ -211,6 +232,13 @@ export class AlvioAudioProcessor {
       this.compressor.ratio.setTargetAtTime(3.0, now, 0.02);
     }
 
+    if (this.workletNode && this.engine === 'rnnoise-wasm') {
+      const enabledParam = this.workletNode.parameters.get('enabled');
+      if (enabledParam) {
+        enabledParam.setValueAtTime(active ? 1 : 0, now);
+      }
+      this.workletNode.port.postMessage({ type: 'setEnabled', enabled: active });
+    }
     if (this.workletNode && this.engine === 'webaudio-dsp-worklet') {
       const enabledParam = this.workletNode.parameters.get('enabled');
       const thresholdParam = this.workletNode.parameters.get('thresholdDb');
@@ -246,6 +274,7 @@ export class AlvioAudioProcessor {
   }
 
   public destroy(): void {
+    this.startToken++;
     if (this.meterTimer) {
       clearInterval(this.meterTimer);
       this.meterTimer = null;

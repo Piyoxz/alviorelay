@@ -31,6 +31,7 @@ pub struct AlvioJwtClaims {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedIdentity {
     pub subject: Option<String>,
+    pub name: Option<String>,
     pub allowed_room: Option<String>,
     pub role: PeerRole,
 }
@@ -100,6 +101,7 @@ impl AuthVerifier {
         match self {
             Self::NoAuth => Ok(VerifiedIdentity {
                 subject: None,
+                name: None,
                 allowed_room: None,
                 role: PeerRole::Participant,
             }),
@@ -113,6 +115,7 @@ impl AuthVerifier {
                 if constant_time_eq_hashed(expected.as_bytes(), provided.as_bytes()) {
                     Ok(VerifiedIdentity {
                         subject: None,
+                        name: None,
                         allowed_room: None,
                         role: PeerRole::Participant,
                     })
@@ -194,7 +197,7 @@ fn verify_hs256_jwt(secret: &str, token: &str, now_secs: u64) -> AlvioResult<Ver
     let claims: AlvioJwtClaims = serde_json::from_slice(&claims_bytes)
         .map_err(|_| AlvioError::Authentication("Invalid JWT claims JSON".to_string()))?;
 
-    if now_secs > claims.exp {
+    if now_secs >= claims.exp {
         return Err(AlvioError::Authentication("JWT token expired".to_string()));
     }
     if let Some(nbf) = claims.nbf {
@@ -207,19 +210,23 @@ fn verify_hs256_jwt(secret: &str, token: &str, now_secs: u64) -> AlvioResult<Ver
 
     Ok(VerifiedIdentity {
         subject: Some(claims.sub),
+        name: claims.name,
         allowed_room: claims.room,
         role: claims.role,
     })
 }
 
-fn constant_time_eq_hashed(a: &[u8], b: &[u8]) -> bool {
+/// Constant-time comparison using SHA-256 digests and volatile byte reads.
+pub fn constant_time_eq_hashed(a: &[u8], b: &[u8]) -> bool {
     let ha = Sha256::digest(a);
     let hb = Sha256::digest(b);
     let mut diff = 0u8;
     for (x, y) in ha.iter().zip(hb.iter()) {
-        diff |= x ^ y;
+        let xv = std::hint::black_box(*x);
+        let yv = std::hint::black_box(*y);
+        diff |= xv ^ yv;
     }
-    diff == 0 && a.len() == b.len()
+    std::hint::black_box(diff) == 0 && a.len() == b.len()
 }
 
 fn current_unix_secs() -> u64 {
@@ -268,11 +275,9 @@ mod tests {
         assert_eq!(identity.allowed_room.as_deref(), Some("room-1"));
         assert_eq!(identity.role, PeerRole::Host);
 
-        // Tampered signature must fail.
         let tampered = format!("{token}x");
         assert!(verifier.verify_token(Some(&tampered)).is_err());
 
-        // Expired token must fail.
         let expired = AlvioJwtClaims {
             exp: now.saturating_sub(10),
             ..claims.clone()
@@ -280,7 +285,6 @@ mod tests {
         let expired_tok = AuthVerifier::sign_hs256(secret, &expired).unwrap();
         assert!(verifier.verify_token(Some(&expired_tok)).is_err());
 
-        // Wrong alg ("none") must fail.
         let none_hdr = URL_SAFE_NO_PAD.encode(br#"{"alg":"none","typ":"JWT"}"#);
         let body = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
         let none_tok = format!("{none_hdr}.{body}.");

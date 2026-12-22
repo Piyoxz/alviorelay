@@ -40,9 +40,15 @@ pub extern "C" fn alvio_client_create(version: *const c_char) -> *mut AlvioClien
     let (event_tx, event_rx) = mpsc::unbounded_channel();
 
     runtime.spawn(async move {
-        while let Ok(event) = broadcast_rx.recv().await {
-            if event_tx.send(event).is_err() {
-                break;
+        loop {
+            match broadcast_rx.recv().await {
+                Ok(event) => {
+                    if event_tx.send(event).is_err() {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
     });
@@ -103,7 +109,7 @@ pub extern "C" fn alvio_client_join(
         Err(_) => return -1,
     };
 
-    let client = unsafe { &mut *handle };
+    let client = unsafe { &*handle };
     let room = client.room.clone();
     let r_id = RoomId::new(room_id_str);
     let p_name = peer_name_str.to_string();
@@ -141,7 +147,7 @@ pub extern "C" fn alvio_client_publish_track(
         Err(_) => return -1,
     };
 
-    let client = unsafe { &mut *handle };
+    let client = unsafe { &*handle };
     let room = client.room.clone();
 
     let layers = if stream_kind == StreamKind::Video {
@@ -177,7 +183,7 @@ pub extern "C" fn alvio_client_send_data(
         Err(_) => return -1,
     };
 
-    let client = unsafe { &mut *handle };
+    let client = unsafe { &*handle };
     let room = client.room.clone();
 
     let res = client
@@ -198,7 +204,7 @@ pub extern "C" fn alvio_client_leave(handle: *mut AlvioClientHandle) -> i32 {
         return -1;
     }
 
-    let client = unsafe { &mut *handle };
+    let client = unsafe { &*handle };
     let room = client.room.clone();
 
     let res = client.runtime.block_on(async move { room.leave().await });

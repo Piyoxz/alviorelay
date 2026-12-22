@@ -133,8 +133,10 @@ impl RtpQualityTracker {
                     }
                     self.max_seq = Some(seq);
                 } else if self.packets_lost > 0 && seq != max_seq {
-                    // Late reordered packet recovers a previously counted loss.
-                    self.packets_lost -= 1;
+                    let back_diff = max_seq.wrapping_sub(seq);
+                    if back_diff <= 32 {
+                        self.packets_lost -= 1;
+                    }
                 }
             }
         }
@@ -146,7 +148,6 @@ impl RtpQualityTracker {
             let arrival_diff_ts = arrival_diff_secs * self.clock_rate as f64;
             let rtp_diff_ts = rtp_timestamp.wrapping_sub(prev_ts) as i32 as f64;
             let transit_diff = (arrival_diff_ts - rtp_diff_ts).abs();
-            // RFC 3550 Section A.8: J = J + (|D| - J) / 16
             self.jitter_ts += (transit_diff - self.jitter_ts) / 16.0;
         }
 
@@ -201,10 +202,8 @@ mod tests {
         tracker.update_rtt_ms(25);
         let t0 = Instant::now();
 
-        // Ideal 20ms pacing = 960 samples @ 48 kHz.
         tracker.on_packet(1, 0, t0);
         tracker.on_packet(2, 960, t0 + Duration::from_millis(20));
-        // Skip seq 3 (1 lost) and add +15ms arrival spike.
         tracker.on_packet(4, 2880, t0 + Duration::from_millis(55));
 
         let snap = tracker.snapshot();
@@ -214,7 +213,6 @@ mod tests {
         assert!((snap.loss_ratio - 0.25).abs() < 0.001);
         assert_eq!(snap.rtt_ms, 25);
 
-        // Late arrival of seq 3 recovers the counted loss.
         tracker.on_packet(3, 1920, t0 + Duration::from_millis(60));
         assert_eq!(tracker.snapshot().packets_lost, 0);
     }

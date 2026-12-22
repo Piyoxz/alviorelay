@@ -1,64 +1,61 @@
 # AlvioRelay System Architecture
 
-## 1. Overview
-AlvioRelay is a Selective Forwarding Unit (SFU) designed from the ground up in Rust for zero-database self-hosting, maximum media throughput, and modular deployment.
+AlvioRelay is a pure-Rust Selective Forwarding Unit (SFU) designed for zero-database self-hosting, sub-microsecond hot-path routing, and process-isolated media egress.
 
-## 2. Core Separation of Concerns
+---
 
+## 1. Plane Separation
+
+```text
+  ┌────────────────────────────────────────────┐
+  │         Control & Signaling Plane          │
+  │  alvio-signal (Axum WS, Auth, Rooms REST)  │
+  │  alvio-ingress (WHIP / WHEP) • alvio-hooks │
+  └─────────────────────┬──────────────────────┘
+                        │ Bounded mpsc Channels
+                        ▼
+  ┌────────────────────────────────────────────┐
+  │            Media Hot Path Plane            │
+  │  alvio-webrtc (str0m Sans-I/O) • alvio-sfu │
+  │  Zero-alloc Bytes • NACK • BWE • SVC       │
+  └─────────────────────┬──────────────────────┘
+                        │ Non-blocking MediaTap
+                        ▼
+  ┌────────────────────────────────────────────┐
+  │         Egress & Storage Plane             │
+  │  NativeWebmMuxer (pure Rust, O(1) RAM)     │
+  │  Isolated FFmpeg (MP4 / HLS / RTMP / Grid) │
+  │  alvio-storage (LocalStorage / S3)         │
+  └────────────────────────────────────────────┘
 ```
-                  ┌───────────────────────────────┐
-                  │    Signaling & Control Plane  │
-                  │ (HTTP / WebSocket / Auth / WS)│
-                  └───────────────┬───────────────┘
-                                  │ Bounded Channel
-                                  ▼
-                  ┌───────────────────────────────┐
-                  │       Media Hot Path Plane    │
-                  │   (UDP Socket / Sans-I/O SFU) │
-                  └───────────────┬───────────────┘
-                                  │ Lockless Tap
-                                  ▼
-                  ┌───────────────────────────────┐
-                  │    Egress & Recording Plane   │
-                  │  (Process-Isolated Supervisor)│
-                  └───────────────────────────────┘
-```
 
-### Plane Responsibilities:
-1. **Control & Signaling Plane (`alvio-signal`, `alvio-auth`, `alvio-hooks`)**:
-   - Manages WebSocket sessions, peer join/leave states, and SDP offer/answer exchanges.
-   - Operates fully asynchronously on the Tokio threadpool.
-   - Enforces authentication (`AuthProvider`) and dispatches outbound webhooks (`alvio-hooks`).
-2. **Media Hot Path Plane (`alvio-sfu`, `alvio-webrtc`)**:
-   - Manages incoming/outgoing UDP datagrams.
-   - Powered by `str0m` Sans-I/O WebRTC state machine.
-   - SSRC remapping, packet sequence numbering, and simulcast layer gating.
-   - **Zero-allocation & lockless**: Never blocks on database queries, network HTTP calls, disk I/O, or mutex locks.
-3. **Egress & Recording Plane (`alvio-egress`, `alvio-storage`)**:
-   - Taps media streams out-of-band.
-   - Supervises isolated `ffmpeg` worker processes.
-   - Streams outputs to `StorageBackend` (Local disk or S3/MinIO).
+### Key Subsystems
 
-## 3. Data Flow & Routing
-- When Peer A sends video, packets arrive at the UDP socket loop.
-- `AlvioTransport` decrypts SRTP into an RTP packet.
-- SSRC lookup finds the registered `StreamSource`.
-- The SFU iterates through subscribed `StreamConsumer`s:
-  - Checks consumer layer preference (Low, Medium, High).
-  - Translates SSRC to the consumer's agreed SSRC.
-  - Rewrites sequence numbers to maintain a continuous stream without gaps.
-- `AlvioTransport` encrypts the packet with the subscriber's SRTP keys and transmits it over UDP.
+1. **Control & Signaling Plane (`alvio-protocol`, `alvio-signal`, `alvio-hooks`, `alvio-ingress`)**:
+   - In-memory lock-free `RoomRegistry` powered by `DashMap`.
+   - Constant-time API key and HS256 JWT verification (`AuthVerifier`).
+   - Built-in meeting state: roles (`host`, `moderator`, `participant`, `viewer`), room lock, waiting lobby, lobby chat, breakout rooms, live polls, spotlight, pinned announcements, whiteboard history (capped at 500 ops), and E2EE relay.
+   - Bounded per-peer outbound channel (`PEER_CHANNEL_CAPACITY = 256`) prevents slow clients from stalling rooms.
+   - Native IETF WHIP ingest (`/whip/*`) and WHEP playback (`/whep/*`) wired directly into `MediaBridge`.
+2. **Media Hot Path Plane (`alvio-webrtc`, `alvio-sfu`)**:
+   - Sans-I/O `str0m` DTLS/SRTP/ICE transport behind `AlvioTransport` with extended `u64` SRTP sequence tracking across `65535` wraparound.
+   - Reference-counted `bytes::Bytes` RTP forwarding with per-SSRC quality tracking (48 kHz audio / 90 kHz video).
+   - 3-tier simulcast (`q`/`h`/`f`), Dynacast, keyframe-safe VP8/H.264 detection, dependency-safe VP9/AV1 `SvcLayerFilter`, NACK ring buffer, RFC 6464 `ActiveSpeakerDetector`, and lock-free `RoomPipe` for multi-node cascading.
+3. **Egress & Storage Plane (`alvio-egress`, `alvio-storage`)**:
+   - **Hybrid engine**: pure-Rust `NativeWebmMuxer` (file-streaming, O(1) RAM, zero FFmpeg) for single-stream WebM, plus process-isolated `FfmpegSupervisor` (`kill_on_drop(true)`, background stderr drain) for MP4, HLS, RTMP live push, and Grid/Speaker compositing.
+   - Traversal-hardened `LocalStorage` rejecting `..`, backslashes, control chars, and symlink escapes.
+4. **Audio DSP (`alvio-audio`)**:
+   - Pure-Rust RNNoise (`nnnoiseless`) studio voice pipeline: HPF → RNNoise + VAD (with RMS energy fallback) → noise gate → AGC/compressor/limiter → RFC 6464 meter.
+5. **Observability & Scaling (`alvio-observe`, `alvio-cluster`)**:
+   - Lock-free atomic Prometheus metrics (`/metrics`), `/health`, `/ready`, `/api/sfu/stats`.
+   - Deterministic FNV-1a consistent hashing, node heartbeats with staleness eviction, and graceful drain mode.
 
-## 4. Multi-Platform Client Ecosystem
+---
 
-AlvioRelay is engineered as a **Universal Real-Time Media Server**. Any client capable of WebSocket JSON signaling and standard WebRTC (DTLS-SRTP, ICE, Opus/VP8/H.264/AV1) can participate:
+## 2. Client Ecosystem
 
-| Target Platform | Technology Stack & SDK | Features & Capabilities |
+| Target Platform | Stack | Guide |
 | :--- | :--- | :--- |
-| **Web Browser** | `@alviorelay/client` (TypeScript) | Native browser WebRTC W3C API, React / Vue / Svelte hooks, Screen share, Zero plugins required. |
-| **Windows Desktop** | `alvio-desktop-windows` (C++ / Rust / WinUI / WPF) | Native `.exe`, WASAPI audio capture, Direct3D / DXGI screen capture, low-latency gaming & streaming. |
-| **macOS & Linux Desktop** | `alvio-desktop-unix` (Swift Metal / GTK / Qt / Tauri) | CoreMedia / PipeWire capture, native tray apps, hardware acceleration. |
-| **Mobile (Android)** | `alvio-android` (Kotlin / Android WebRTC) | Camera2 API, AudioRecord / AAudio, background call services, picture-in-picture. |
-| **Mobile (iOS)** | `alvio-ios` (Swift / iOS WebRTC) | AVFoundation, CallKit integration, ReplayKit screen broadcasting. |
-| **Cross-Platform Hybrid** | `alvio_flutter` & `@alviorelay/react-native` | Unified codebase for mobile and desktop apps with high-performance native bridges. |
-
+| **Web Browser** | `@alviorelay/client` (TypeScript, WebRTC, WebCrypto E2EE, MediaPipe AR, WebAudio Worklet) | [clients/web.md](clients/web.md) |
+| **Cross-Platform Native Engine** | `alvio-client-core` (Rust + C-ABI FFI `alvio_client_*`) | [CRATES_GUIDE.md](CRATES_GUIDE.md) |
+| **Windows / macOS / Linux / Mobile / Hybrid** | Native SDK integration guides | [docs/README.md](README.md) |

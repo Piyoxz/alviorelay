@@ -76,24 +76,20 @@ mod tests {
         let now = Instant::now();
         let ssrc = 0x11223344;
 
-        // First request is allowed
         assert!(controller.request_keyframe(ssrc, KeyframeKind::Pli, now));
 
-        // Rapid second request (at +50ms) is throttled
         assert!(!controller.request_keyframe(
             ssrc,
             KeyframeKind::Pli,
             now + Duration::from_millis(50)
         ));
 
-        // Rapid FIR request is also throttled
         assert!(!controller.request_keyframe(
             ssrc,
             KeyframeKind::Fir,
             now + Duration::from_millis(150)
         ));
 
-        // After cooldown (+250ms), request is allowed again
         assert!(controller.request_keyframe(
             ssrc,
             KeyframeKind::Pli,
@@ -106,11 +102,9 @@ mod tests {
         let controller = KeyframeController::new(Duration::from_millis(200));
         let now = Instant::now();
 
-        // Requests for different SSRCs should not block each other
         assert!(controller.request_keyframe(1001, KeyframeKind::Pli, now));
         assert!(controller.request_keyframe(1002, KeyframeKind::Pli, now));
 
-        // Both are in cooldown
         assert!(!controller.request_keyframe(
             1001,
             KeyframeKind::Pli,

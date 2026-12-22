@@ -12,6 +12,9 @@ export declare class AlvioRoom {
     private tracks;
     private localTracks;
     private localSenders;
+    private subscribedTransceivers;
+    private pendingRemoteCandidates;
+    private offerChain;
     private listeners;
     private e2ee;
     private lastPeerName;
@@ -28,6 +31,7 @@ export declare class AlvioRoom {
     private emit;
     private setState;
     private ensurePeerConnection;
+    private drainPendingCandidates;
     private negotiateOffer;
     private setupSignalingListeners;
     connect(url: string, token?: string): Promise<void>;
@@ -49,11 +53,15 @@ export declare class AlvioRoom {
     announceE2eeKey(keyId: string, publicKeyB64: string): void;
     sendWhiteboardOp(op: Pick<WhiteboardOp, 'id' | 'kind' | 'payload'>): void;
     requestWhiteboardSync(): void;
+    createPoll(question: string, options: string[]): void;
+    votePoll(pollId: string, optionIndex: number): void;
+    closePoll(pollId: string): void;
+    requestPollsSync(): void;
+    setSpotlight(peerId: string | null): void;
+    pinMessage(text: string): void;
+    unpinMessage(): void;
+    sendLobbyMessage(text: string, targetPeerId?: string): void;
     publishTrack(track: MediaStreamTrack, options?: PublishTrackOptions): Promise<void>;
-    /**
-     * Swaps an active outbound track in-place without SDP renegotiation (ideal for live
-     * Virtual Background / AR or RNNoise Audio Studio toggling).
-     */
     replaceLocalTrack(source: string, nextTrack: MediaStreamTrack): Promise<boolean>;
     unpublishTrack(trackId: string): Promise<void>;
     subscribe(trackId: string, options?: SubscribeOptions): Promise<void>;
@@ -64,7 +72,7 @@ export declare class AlvioRoom {
         isFinal?: boolean;
     }): void;
     startRecording(apiBaseUrl: string, options?: RecordingStartOptions): Promise<any>;
-    stopRecording(apiBaseUrl: string, sessionId: string): Promise<any>;
+    stopRecording(apiBaseUrl: string, sessionId: string, authToken?: string): Promise<any>;
     private closePeerConnection;
     leave(): Promise<void>;
     disconnect(): void;

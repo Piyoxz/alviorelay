@@ -1,150 +1,165 @@
 # Webhook & Security Guide
 
-AlvioRelay features an asynchronous webhook engine (`alvio-hooks`) designed to notify your backend applications when key room and participant lifecycle events occur.
+AlvioRelay delivers asynchronous room, peer, track, and egress recording events using `alvio-hooks` with bounded queueing, concurrency limiting (`Semaphore(16)`), exponential backoff retries (up to 3 attempts on 5xx/network errors), and HMAC-SHA256 signing.
 
 ---
 
-## 1. Webhook Configuration
-
-Add the `[webhooks]` section to your `alvio-relay.toml`:
+## 1. Configuration (`alvio-relay.toml`)
 
 ```toml
 [webhooks]
-url = "https://api.yourcompany.com/webhooks/alvio"
+enabled = true
+endpoint_url = "https://api.yourcompany.com/webhooks/alvio"
 secret = "super-secret-hmac-key-change-in-production"
-timeout_ms = 3000
-max_retries = 3
 ```
 
+Environment variable overrides:
+- `ALVIO_WEBHOOKS_ENABLED=true`
+- `ALVIO_WEBHOOK_URL=https://api.yourcompany.com/webhooks/alvio`
+- `ALVIO_WEBHOOK_SECRET=super-secret-hmac-key-change-in-production`
+
+*(Note: `url` is also accepted as a TOML alias for `endpoint_url`.)*
+
 ---
 
-## 2. Security Headers & Signature Verification
+## 2. HTTP Headers & Signature Formula
 
-Every HTTP POST request sent by AlvioRelay contains cryptographic verification headers:
+Every webhook `POST` request sends:
 
-| Header Name | Description |
+| Header | Example / Format |
 | :--- | :--- |
-| `Alvio-Signature` | Hex-encoded HMAC-SHA256 signature calculated across the raw UTF-8 request body using your shared secret. |
-| `Alvio-Timestamp` | Unix epoch timestamp (seconds) when the event was generated. |
-| `Content-Type` | Always `application/json`. |
+| `Content-Type` | `application/json` |
+| `User-Agent` | `AlvioRelay-Webhooks/0.4.0` |
+| `Alvio-Event-Id` | `evt_0193abcdef...` |
+| `Alvio-Timestamp` | Unix epoch seconds, e.g. `1774003200` |
+| `Alvio-Signature` | `sha256=<lowercase_hex>` |
 
-### Replay Attack Prevention
-Your backend MUST check that `Math.abs(currentTime - Number(timestamp)) < 300` (within a 5-minute tolerance window) before verifying the signature.
+Signature formula (`WebhookSigner::sign`):
+
+```text
+HMAC-SHA256(secret, "{Alvio-Timestamp}.{raw_utf8_request_body}")
+```
+
+Formatted as `sha256={hex_digest}`.
+
+Always reject timestamps where `abs(now_unix_secs - Number(Alvio-Timestamp)) > 300` (5 minutes) to prevent replay attacks.
 
 ---
 
-## 3. Verification Code Examples
+## 3. Verification Examples
 
-### 3.1 Node.js / TypeScript (Express)
+### Node.js / TypeScript (Express)
+
 ```typescript
-import crypto from "crypto";
-import express from "express";
+import crypto from 'crypto';
+import express from 'express';
 
 const app = express();
-// IMPORTANT: Use express.raw() to preserve raw byte buffer for HMAC calculation
-app.use(express.raw({ type: "application/json" }));
+app.use(express.raw({ type: 'application/json' }));
 
-const WEBHOOK_SECRET = process.env.ALVIO_WEBHOOK_SECRET || "super-secret-hmac-key-change-in-production";
+const WEBHOOK_SECRET = process.env.ALVIO_WEBHOOK_SECRET || '';
 
-app.post("/webhooks/alvio", (req, res) => {
-  const signature = req.headers["alvio-signature"] as string;
-  const timestamp = req.headers["alvio-timestamp"] as string;
+app.post('/webhooks/alvio', (req, res) => {
+  const sigHeader = String(req.headers['alvio-signature'] || '');
+  const timestamp = String(req.headers['alvio-timestamp'] || '');
 
-  if (!signature || !timestamp) {
-    return res.status(401).send("Missing security headers");
+  if (!sigHeader.startsWith('sha256=') || !timestamp) {
+    return res.status(401).send('Missing security headers');
   }
 
-  // 1. Replay attack check (5-minute drift threshold)
   const now = Math.floor(Date.now() / 1000);
-  if (Math.abs(now - parseInt(timestamp, 10)) > 300) {
-    return res.status(401).send("Timestamp expired");
+  if (Math.abs(now - Number(timestamp)) > 300) {
+    return res.status(401).send('Timestamp expired');
   }
 
-  // 2. Compute HMAC-SHA256
-  const hmac = crypto.createHmac("sha256", WEBHOOK_SECRET);
+  const hmac = crypto.createHmac('sha256', WEBHOOK_SECRET);
+  hmac.update(`${timestamp}.`);
   hmac.update(req.body);
-  const expectedSignature = hmac.digest("hex");
+  const expected = hmac.digest('hex');
+  const provided = sigHeader.slice('sha256='.length);
 
-  // 3. Timing-safe comparison
-  const isValid = crypto.timingSafeEqual(
-    Buffer.from(signature, "hex"),
-    Buffer.from(expectedSignature, "hex")
-  );
-
-  if (!isValid) {
-    return res.status(403).send("Invalid HMAC signature");
+  const a = Buffer.from(provided, 'hex');
+  const b = Buffer.from(expected, 'hex');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return res.status(403).send('Invalid HMAC signature');
   }
 
-  const event = JSON.parse(req.body.toString("utf8"));
-  console.log(`[Webhook Verified] Event: ${event.event_type} in room ${event.room_id}`);
-
-  // Process event in your database or business logic
+  const event = JSON.parse(req.body.toString('utf8'));
+  console.log('Verified event:', event.id, event.event, event.payload);
   res.status(200).json({ received: true });
 });
 ```
 
-### 3.2 Python (FastAPI)
+### Python (FastAPI)
+
 ```python
-import hmac
 import hashlib
+import hmac
 import time
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 
 app = FastAPI()
 WEBHOOK_SECRET = b"super-secret-hmac-key-change-in-production"
 
 @app.post("/webhooks/alvio")
 async def handle_alvio_webhook(request: Request):
-    signature = request.headers.get("alvio-signature")
-    timestamp = request.headers.get("alvio-timestamp")
-    
-    if not signature or not timestamp:
+    sig_header = request.headers.get("alvio-signature", "")
+    timestamp = request.headers.get("alvio-timestamp", "")
+
+    if not sig_header.startswith("sha256=") or not timestamp:
         raise HTTPException(status_code=401, detail="Missing security headers")
-        
+
     if abs(time.time() - int(timestamp)) > 300:
         raise HTTPException(status_code=401, detail="Timestamp expired")
-        
+
     raw_body = await request.body()
-    computed_hmac = hmac.new(WEBHOOK_SECRET, raw_body, hashlib.sha256).hexdigest()
-    
-    if not hmac.compare_digest(signature, computed_hmac):
+    signed_payload = timestamp.encode("utf-8") + b"." + raw_body
+    expected = "sha256=" + hmac.new(WEBHOOK_SECRET, signed_payload, hashlib.sha256).hexdigest()
+
+    if not hmac.compare_digest(sig_header, expected):
         raise HTTPException(status_code=403, detail="Invalid HMAC signature")
-        
+
     event = await request.json()
-    return {"status": "ok", "event_id": event.get("event_id")}
+    return {"status": "ok", "id": event.get("id"), "event": event.get("event")}
+```
+
+### Rust (`alvio-hooks`)
+
+```rust
+use alvio_hooks::WebhookSigner;
+
+let signer = WebhookSigner::new("super-secret-hmac-key-change-in-production")?;
+signer.verify(timestamp, raw_body, sig_header, Some(WebhookSigner::DEFAULT_TOLERANCE_SECS))?;
 ```
 
 ---
 
-## 4. Event Catalog
+## 4. Event Envelope & Event Types
 
-### `peer_joined`
+Envelope schema (`WebhookEvent`):
+
 ```json
 {
-  "event_id": "evt-71932-a1",
-  "event_type": "peer_joined",
-  "room_id": "classroom-101",
-  "timestamp": 1774003200,
-  "payload": {
-    "peer_id": "student-42",
-    "display_name": "Sarah Connor",
-    "role": "publisher"
-  }
-}
-```
-
-### `recording_completed`
-```json
-{
-  "event_id": "evt-71933-b2",
-  "event_type": "recording_completed",
-  "room_id": "classroom-101",
+  "id": "evt_71932a1",
+  "event": "recording_completed",
   "timestamp": 1774006800,
   "payload": {
-    "recording_id": "rec-2026-09-18-classroom-101",
-    "duration_seconds": 3600,
-    "file_path": "/app/recordings/rec-2026-09-18-classroom-101.mp4",
-    "size_bytes": 451920384
+    "session_id": "rec_123",
+    "room_id": "classroom-101",
+    "duration_secs": 3600,
+    "bytes_captured": 451920384,
+    "packets_captured": 192341
   }
 }
 ```
+
+Supported `event` values (`WebhookEventType`):
+- `room_created` (`room_id`)
+- `room_destroyed` (`room_id`, `duration_secs`)
+- `peer_joined` (`room_id`, `peer_id`, `name`, `metadata`)
+- `peer_left` (`room_id`, `peer_id`, `duration_secs`, `reason`)
+- `track_published` (`room_id`, `peer_id`, `track_id`, `kind`)
+- `track_unpublished` (`room_id`, `peer_id`, `track_id`)
+- `recording_started` (`session_id`, `room_id`, `destination_path`)
+- `recording_completed` (`session_id`, `room_id`, `duration_secs`, `bytes_captured`, `packets_captured`)
+- `egress_failed` (`session_id`, `room_id`, `reason`)

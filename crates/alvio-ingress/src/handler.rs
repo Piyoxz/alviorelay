@@ -1,7 +1,7 @@
 use crate::error::IngressError;
 use crate::session::WhipRegistry;
 use alvio_core::{PeerId, RoomId};
-use alvio_signal::RoomRegistry;
+use alvio_signal::{MediaBridge, PeerSession, RoomRegistry, PEER_CHANNEL_CAPACITY};
 use alvio_webrtc::AlvioTransport;
 use axum::{
     extract::{Path, State},
@@ -13,6 +13,8 @@ use std::sync::Arc;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
+const MAX_WHIP_CANDIDATES: usize = 64;
+
 /// Shared application state for the WHIP ingress service.
 #[derive(Clone)]
 pub struct WhipState {
@@ -20,6 +22,7 @@ pub struct WhipState {
     pub room_registry: RoomRegistry,
     pub rtc_bind_addr: SocketAddr,
     pub expected_bearer_token: Option<String>,
+    pub media_bridge: Option<Arc<dyn MediaBridge>>,
 }
 
 impl WhipState {
@@ -34,12 +37,17 @@ impl WhipState {
             room_registry,
             rtc_bind_addr,
             expected_bearer_token,
+            media_bridge: None,
         }
+    }
+
+    pub fn with_media_bridge(mut self, bridge: Arc<dyn MediaBridge>) -> Self {
+        self.media_bridge = Some(bridge);
+        self
     }
 }
 
-/// Helper function to attach standard CORS headers to WHIP responses.
-fn add_cors_headers(headers: &mut HeaderMap) {
+pub(crate) fn add_cors_headers(headers: &mut HeaderMap) {
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_ORIGIN,
         HeaderValue::from_static("*"),
@@ -56,6 +64,29 @@ fn add_cors_headers(headers: &mut HeaderMap) {
         header::ACCESS_CONTROL_EXPOSE_HEADERS,
         HeaderValue::from_static("Location, Link, ETag"),
     );
+}
+
+pub(crate) fn verify_bearer(
+    expected_token: &Option<String>,
+    headers: &HeaderMap,
+) -> Result<Option<String>, IngressError> {
+    let provided = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .map(str::trim);
+
+    if let Some(ref expected) = expected_token {
+        let Some(token) = provided else {
+            return Err(IngressError::Unauthorized);
+        };
+        if !alvio_signal::auth::constant_time_eq_hashed(expected.as_bytes(), token.as_bytes()) {
+            return Err(IngressError::Unauthorized);
+        }
+        Ok(Some(token.to_string()))
+    } else {
+        Ok(provided.map(ToString::to_string))
+    }
 }
 
 /// Standard WHIP OPTIONS preflight handler for CORS and protocol discovery.
@@ -84,7 +115,6 @@ pub async fn whip_publish_handler(
     headers: HeaderMap,
     sdp_offer: String,
 ) -> Result<Response, IngressError> {
-    // 1. Verify Content-Type header
     if let Some(content_type) = headers.get(header::CONTENT_TYPE) {
         let ct = content_type.to_str().unwrap_or_default();
         if !ct.starts_with("application/sdp") && !ct.starts_with("text/plain") {
@@ -96,28 +126,10 @@ pub async fn whip_publish_handler(
         ));
     }
 
-    // 2. Validate Authentication (if enabled)
-    let stream_key = if let Some(ref expected_token) = state.expected_bearer_token {
-        let auth_hdr = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or_default();
+    let stream_key = verify_bearer(&state.expected_bearer_token, &headers).inspect_err(|_| {
+        warn!(room = %room_id_str, "WHIP ingress rejected: unauthorized token");
+    })?;
 
-        let token = auth_hdr.strip_prefix("Bearer ").map(|t| t.trim());
-        if token != Some(expected_token.as_str()) {
-            warn!(room = %room_id_str, "WHIP ingress rejected: unauthorized token");
-            return Err(IngressError::Unauthorized);
-        }
-        token.map(ToString::to_string)
-    } else {
-        headers
-            .get(header::AUTHORIZATION)
-            .and_then(|h| h.to_str().ok())
-            .and_then(|h| h.strip_prefix("Bearer "))
-            .map(|t| t.trim().to_string())
-    };
-
-    // 3. Validate SDP Offer
     let sdp_trimmed = sdp_offer.trim();
     if sdp_trimmed.is_empty() {
         return Err(IngressError::InvalidSdp(
@@ -125,13 +137,17 @@ pub async fn whip_publish_handler(
         ));
     }
 
-    let room_id = RoomId::from(room_id_str.clone());
+    let room_id = RoomId::try_new_url_safe(room_id_str.trim())
+        .map_err(|e| IngressError::InvalidSdp(format!("Invalid room_id: {e}")))?;
     let peer_id = PeerId::from(format!("whip_{}", Uuid::new_v4().simple()));
 
-    // 4. Verify room capacity and register publisher peer in signaling registry
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = tokio::sync::mpsc::channel(PEER_CHANNEL_CAPACITY);
     let room = state.room_registry.get_or_create(&room_id);
-    let peer = Arc::new(alvio_signal::PeerSession::new(
+    if room.is_locked() {
+        return Err(IngressError::Unauthorized);
+    }
+
+    let peer = Arc::new(PeerSession::new(
         peer_id.clone(),
         "WHIP Broadcaster".to_string(),
         None,
@@ -140,22 +156,38 @@ pub async fn whip_publish_handler(
     room.join_peer(peer)
         .map_err(|e| IngressError::RoomCapacityExceeded(e.to_string()))?;
 
-    // 5. Initialize WebRTC Transport and process remote SDP offer
-    let mut transport = AlvioTransport::new(state.rtc_bind_addr)
-        .map_err(|e| IngressError::Transport(e.to_string()))?;
-
-    let sdp_answer = match transport.accept_remote_offer(sdp_trimmed) {
-        Ok(ans) => ans,
-        Err(e) => {
-            // Rollback peer registration on SDP failure
-            if let Some(r) = state.room_registry.get(&room_id) {
-                r.leave_peer(&peer_id, "SDP negotiation failure");
+    let sdp_answer = if let Some(ref bridge) = state.media_bridge {
+        bridge.on_peer_joined_info(&room_id, &peer_id, "WHIP Broadcaster", None);
+        match bridge.on_offer(&room_id, &peer_id, sdp_trimmed) {
+            Ok(Some(ans)) => ans,
+            Ok(None) => {
+                rollback_peer(&state, &room_id, &peer_id, "no_sdp_answer");
+                return Err(IngressError::Transport(
+                    "MediaBridge returned no SDP answer for WHIP offer".to_string(),
+                ));
             }
-            return Err(IngressError::InvalidSdp(e.to_string()));
+            Err(e) => {
+                rollback_peer(&state, &room_id, &peer_id, "sdp_negotiation_failure");
+                return Err(IngressError::InvalidSdp(e.to_string()));
+            }
+        }
+    } else {
+        let mut transport = match AlvioTransport::new(state.rtc_bind_addr) {
+            Ok(t) => t,
+            Err(e) => {
+                rollback_peer(&state, &room_id, &peer_id, "transport_init_failure");
+                return Err(IngressError::Transport(e.to_string()));
+            }
+        };
+        match transport.accept_remote_offer(sdp_trimmed) {
+            Ok(ans) => ans,
+            Err(e) => {
+                rollback_peer(&state, &room_id, &peer_id, "sdp_negotiation_failure");
+                return Err(IngressError::InvalidSdp(e.to_string()));
+            }
         }
     };
 
-    // 6. Register WHIP Session
     let session = state
         .whip_registry
         .create_session(room_id.clone(), peer_id.clone(), stream_key);
@@ -164,10 +196,10 @@ pub async fn whip_publish_handler(
         resource_id = %session.resource_id,
         %room_id,
         %peer_id,
+        wired = state.media_bridge.is_some(),
         "WHIP session successfully established via 201 Created"
     );
 
-    // 7. Format WHIP 201 Created HTTP Response
     let mut resp_headers = HeaderMap::new();
     add_cors_headers(&mut resp_headers);
     resp_headers.insert(
@@ -195,23 +227,35 @@ pub async fn whip_publish_handler(
     Ok((StatusCode::CREATED, resp_headers, sdp_answer).into_response())
 }
 
+fn rollback_peer(state: &WhipState, room_id: &RoomId, peer_id: &PeerId, reason: &str) {
+    if let Some(ref bridge) = state.media_bridge {
+        bridge.on_peer_left_reason(room_id, peer_id, reason);
+    }
+    if let Some(r) = state.room_registry.get(room_id) {
+        r.leave_peer(peer_id, reason);
+    }
+    state.room_registry.purge_empty_rooms();
+}
+
 /// Standard WHIP DELETE handler to terminate an active publisher session.
 pub async fn whip_delete_handler(
     State(state): State<WhipState>,
     Path(resource_id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Response, IngressError> {
+    let _ = verify_bearer(&state.expected_bearer_token, &headers)?;
+
     let session = state
         .whip_registry
         .remove(&resource_id)
         .ok_or_else(|| IngressError::SessionNotFound(resource_id.clone()))?;
 
-    // Disconnect peer from signaling room registry
-    if let Some(room) = state.room_registry.get(&session.room_id) {
-        room.leave_peer(
-            &session.peer_id,
-            "WHIP publishing session terminated via DELETE",
-        );
-    }
+    rollback_peer(
+        &state,
+        &session.room_id,
+        &session.peer_id,
+        "WHIP publishing session terminated via DELETE",
+    );
 
     info!(
         %resource_id,
@@ -220,9 +264,9 @@ pub async fn whip_delete_handler(
         "WHIP publishing session terminated via DELETE"
     );
 
-    let mut headers = HeaderMap::new();
-    add_cors_headers(&mut headers);
-    Ok((StatusCode::NO_CONTENT, headers).into_response())
+    let mut resp_headers = HeaderMap::new();
+    add_cors_headers(&mut resp_headers);
+    Ok((StatusCode::NO_CONTENT, resp_headers).into_response())
 }
 
 /// Standard WHIP PATCH handler to receive remote trickle ICE candidate fragments.
@@ -232,7 +276,8 @@ pub async fn whip_patch_handler(
     headers: HeaderMap,
     candidate_body: String,
 ) -> Result<Response, IngressError> {
-    // 1. Verify Content-Type
+    let _ = verify_bearer(&state.expected_bearer_token, &headers)?;
+
     if let Some(ct) = headers.get(header::CONTENT_TYPE) {
         let ct_str = ct.to_str().unwrap_or_default();
         if !ct_str.starts_with("application/trickle-ice-sdpfrag")
@@ -242,7 +287,6 @@ pub async fn whip_patch_handler(
         }
     }
 
-    // 2. Fetch active session
     let session = state
         .whip_registry
         .get(&resource_id)
@@ -251,7 +295,21 @@ pub async fn whip_patch_handler(
     let fragment_trimmed = candidate_body.trim();
     if !fragment_trimmed.is_empty() {
         debug!(%resource_id, len = fragment_trimmed.len(), "Received trickle ICE candidate fragment via PATCH");
-        session.add_candidate(fragment_trimmed.to_string());
+        {
+            let mut cands = session.candidates.lock();
+            if cands.len() < MAX_WHIP_CANDIDATES {
+                cands.push(fragment_trimmed.to_string());
+            }
+        }
+        if let Some(ref bridge) = state.media_bridge {
+            for line in fragment_trimmed.lines() {
+                let l = line.trim();
+                if l.starts_with("a=candidate:") || l.starts_with("candidate:") {
+                    let _ =
+                        bridge.on_ice_candidate(&session.room_id, &session.peer_id, l, None, None);
+                }
+            }
+        }
     }
 
     let mut resp_headers = HeaderMap::new();

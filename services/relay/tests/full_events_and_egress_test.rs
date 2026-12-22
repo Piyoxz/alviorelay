@@ -221,7 +221,6 @@ async fn test_full_events_webhooks_and_zero_lag_egress() {
         axum::serve(egress_listener, egress_app).await.unwrap();
     });
 
-    // Disabled egress router must return 503 and leave has_active_taps == false.
     let disabled_state = EgressApiState::new(false, Arc::clone(&manager), engine.clone(), webhooks);
     let disabled_app = Router::new().nest("/api/egress", create_egress_router(disabled_state));
     let disabled_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -238,7 +237,6 @@ async fn test_full_events_webhooks_and_zero_lag_egress() {
     assert_eq!(dis_status, 503);
     assert!(!engine.has_active_taps());
 
-    // 1. Join Alice & Bob and publish a track -> RoomCreated, PeerJoined, TrackPublished.
     let room_id = RoomId::from("full-room-1");
     let pub_id = PeerId::from("alice");
     let sub_id = PeerId::from("bob");
@@ -255,7 +253,6 @@ async fn test_full_events_webhooks_and_zero_lag_egress() {
     engine.on_peer_joined_info(&room_id, &sub_id, "Bob", None);
     engine.on_track_published(&room_id, &pub_id, &track);
 
-    // 2. Start recording via REST API -> RecordingStarted, has_active_taps == true.
     let (start_status, start_body) = http_post_json(
         egress_addr,
         "/api/egress/start",
@@ -267,7 +264,6 @@ async fn test_full_events_webhooks_and_zero_lag_egress() {
     let session_id = start_json["session_id"].as_str().unwrap().to_string();
     assert!(engine.has_active_taps());
 
-    // 3. Connect real str0m publisher & subscriber over localhost UDP and relay SRTP.
     let (mut publisher, pub_offer, pub_pending) =
         TestPeer::new_with_direction(Direction::SendOnly).await;
     let pub_answer = SdpAnswer::from_sdp_string(
@@ -351,7 +347,6 @@ async fn test_full_events_webhooks_and_zero_lag_egress() {
     assert!(stats.packets_out > baseline_out);
     assert!(subscriber.rtp_received > 0);
 
-    // 4. Stop recording -> RecordingOutput captured packets > 0, tap detached, RecordingCompleted.
     let (stop_status, stop_body) = http_post_json(
         egress_addr,
         "/api/egress/stop",
@@ -368,7 +363,6 @@ async fn test_full_events_webhooks_and_zero_lag_egress() {
     assert!(!engine.has_active_taps());
     assert_eq!(get_metrics().recordings_active.load(Ordering::Relaxed), 0);
 
-    // 5. Unpublish & leave -> TrackUnpublished, PeerLeft, RoomDestroyed.
     engine.on_track_unpublished(&room_id, &pub_id, &track_id);
     engine.on_peer_left_reason(&room_id, &pub_id, "voluntary_leave");
     engine.on_peer_left_reason(&room_id, &sub_id, "disconnected");
@@ -377,7 +371,6 @@ async fn test_full_events_webhooks_and_zero_lag_egress() {
     assert_eq!(cleaned.active_peers, 0);
     assert_eq!(cleaned.active_rooms, 0);
 
-    // 6. Wait for all 8 HMAC-verified webhook events to arrive.
     let expected = [
         WebhookEventType::RoomCreated,
         WebhookEventType::PeerJoined,

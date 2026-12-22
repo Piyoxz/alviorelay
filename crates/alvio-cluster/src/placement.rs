@@ -1,8 +1,6 @@
 use crate::error::{ClusterError, ClusterResult};
 use crate::node::ClusterNode;
 use alvio_core::RoomId;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// Trait defining room-to-node placement strategies in the cluster.
@@ -27,10 +25,17 @@ impl ConsistentHashPlacement {
     }
 
     fn calculate_weight(room_id: &str, node_id: &str) -> u64 {
-        let mut hasher = DefaultHasher::new();
-        room_id.hash(&mut hasher);
-        node_id.hash(&mut hasher);
-        hasher.finish()
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in room_id
+            .as_bytes()
+            .iter()
+            .chain([0xFFu8].iter())
+            .chain(node_id.as_bytes().iter())
+        {
+            hash ^= *b as u64;
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash
     }
 }
 
@@ -47,10 +52,13 @@ impl PlacementStrategy for ConsistentHashPlacement {
             return Err(ClusterError::NoHealthyNodes);
         }
 
-        // Find candidate with maximum weight for (room_id, node.id)
         let best_node = available
             .into_iter()
-            .max_by_key(|node| Self::calculate_weight(room_id.as_str(), &node.id))
+            .max_by(|a, b| {
+                Self::calculate_weight(room_id.as_str(), &a.id)
+                    .cmp(&Self::calculate_weight(room_id.as_str(), &b.id))
+                    .then_with(|| a.id.cmp(&b.id))
+            })
             .ok_or(ClusterError::NoHealthyNodes)?;
 
         Ok(best_node)
@@ -88,6 +96,7 @@ impl PlacementStrategy for LeastLoadedPlacement {
                 a.load_factor()
                     .partial_cmp(&b.load_factor())
                     .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.id.cmp(&b.id))
             })
             .ok_or(ClusterError::NoHealthyNodes)?;
 
@@ -130,7 +139,6 @@ mod tests {
         let room_a = RoomId::from("room-stream-alpha");
         let room_b = RoomId::from("room-stream-beta");
 
-        // Placing room_a multiple times must deterministically yield the exact same node
         let pick1 = strategy.select_node(&room_a, &candidates).unwrap();
         let pick2 = strategy.select_node(&room_a, &candidates).unwrap();
         assert_eq!(pick1.id, pick2.id);
@@ -139,7 +147,6 @@ mod tests {
         let pick_b2 = strategy.select_node(&room_b, &candidates).unwrap();
         assert_eq!(pick_b1.id, pick_b2.id);
 
-        // When the selected node drains, placement gracefully shifts to an available peer
         pick1.set_status(NodeStatus::Draining);
         let failover_pick = strategy.select_node(&room_a, &candidates).unwrap();
         assert_ne!(failover_pick.id, pick1.id);

@@ -111,7 +111,6 @@ async fn test_sfu_media_engine_live_udp_handshake_and_relay() {
     let pub_id = PeerId::from("publisher-1");
     let sub_id = PeerId::from("subscriber-1");
 
-    // 1. Publisher connects via real UDP ICE + DTLS-SRTP handshake.
     let (mut publisher, pub_offer, pub_pending) =
         TestPeer::new_with_direction(Direction::SendOnly).await;
     let pub_answer_sdp = engine
@@ -137,7 +136,6 @@ async fn test_sfu_media_engine_live_udp_handshake_and_relay() {
     );
     assert_eq!(engine.stats().active_peers, 1);
 
-    // 2. Subscriber connects (RecvOnly) so the SFU forwards encrypted SRTP packets.
     let (mut subscriber, sub_offer, sub_pending) =
         TestPeer::new_with_direction(Direction::RecvOnly).await;
     let sub_answer_sdp = engine
@@ -163,7 +161,6 @@ async fn test_sfu_media_engine_live_udp_handshake_and_relay() {
     );
     assert_eq!(engine.stats().active_peers, 2);
 
-    // 3. Publisher sends real Opus-shaped RTP packets through the SFU.
     let pub_ssrc = {
         let mut direct = publisher.rtc.direct_api();
         if let Some(existing) = direct.stream_tx_by_mid(publisher.mid, None) {
@@ -222,7 +219,6 @@ async fn test_sfu_media_engine_live_udp_handshake_and_relay() {
         "expected subscriber to receive decrypted SRTP packets"
     );
 
-    // 4. Verify cleanup on peer leave.
     engine.on_peer_left(&room_id, &pub_id);
     engine.on_peer_left(&room_id, &sub_id);
     let cleaned = engine.stats();

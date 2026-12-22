@@ -548,8 +548,6 @@ impl AlvioConfig {
         if let Some(val) = non_empty(get_var("ALVIO_RTC_TCP_PORT")) {
             self.rtc.tcp_port = parse_env::<u16>("ALVIO_RTC_TCP_PORT", &val)?;
         }
-        // Apply external_ip before use_external_ip so setting external_ip alone enables it,
-        // while an explicit ALVIO_RTC_USE_EXTERNAL_IP=false still takes precedence.
         if let Some(val) = non_empty_trimmed(get_var("ALVIO_RTC_EXTERNAL_IP")) {
             self.rtc.external_ip = Some(val);
             self.rtc.use_external_ip = true;
@@ -954,7 +952,6 @@ secret = "hook-secret"
         assert_eq!(config.server.log_level, "debug");
         assert_eq!(config.rtc.udp_port, 9002);
         assert_eq!(config.rtc.tcp_port, 9001);
-        // Explicit ALVIO_RTC_USE_EXTERNAL_IP=false must win over ALVIO_RTC_EXTERNAL_IP.
         assert!(!config.rtc.use_external_ip);
         assert_eq!(config.rtc.external_ip.as_deref(), Some("203.0.113.10"));
         assert_eq!(config.room.empty_timeout_secs, 120);
@@ -975,7 +972,6 @@ secret = "hook-secret"
         );
         assert_eq!(config.webhooks.secret.as_deref(), Some("wh-secret"));
 
-        // Setting ALVIO_RTC_EXTERNAL_IP alone auto-enables use_external_ip.
         let mut auto_ext = AlvioConfig::default();
         auto_ext
             .apply_env_overrides_with(|key| {
@@ -1125,7 +1121,6 @@ secret = "hook-secret"
             assert!(c.validate().is_ok(), "expected valid URL {good_url:?}");
         }
 
-        // validate_all() reports multiple errors across sections at once.
         let mut multi = AlvioConfig::default();
         multi.server.http_port = 0;
         multi.rtc.use_external_ip = true;

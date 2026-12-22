@@ -1,47 +1,47 @@
 # alvio-relay
 
-> **Primary server daemon and CLI for AlvioRelay WebRTC SFU Media Infrastructure.**
+> **Primary self-hosted WebRTC SFU server daemon and CLI for AlvioRelay.**
 
-[![Documentation](https://docs.rs/alvio-relay/badge.svg)](https://docs.rs/alvio-relay)
-[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](../../LICENSE-MIT)
+[![crates.io](https://img.shields.io/crates/v/alvio-relay.svg)](https://crates.io/crates/alvio-relay)
+[![docs.rs](https://docs.rs/alvio-relay/badge.svg)](https://docs.rs/alvio-relay)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-MIT)
 
-`alvio-relay` is the primary executable binary of AlvioRelay. It brings together the WebSocket signaling server, WebRTC SFU media router, WHIP ingestion endpoints, Prometheus metrics, and storage subsystems into a single, highly-optimized standalone binary.
+> **Where This Crate Fits:** This is the **main runnable server binary** uniting all AlvioRelay crates (signaling, SFU, REST admin APIs, WHIP/WHEP, hybrid egress, webhooks, and Prometheus metrics). Start here if you want to run a server! Guides: **[Getting Started](https://github.com/Piyoxz/alviorelay/blob/main/docs/GETTING_STARTED.md)** • **[Panduan Indonesia](https://github.com/Piyoxz/alviorelay/blob/main/docs/PANDUAN_INDONESIA.md)** • **[API Reference](https://github.com/Piyoxz/alviorelay/blob/main/docs/API_REFERENCE.md)**.
 
----
-
-## CLI Usage
+## CLI Commands
 
 ```bash
-# Start the media server (uses alvio-relay.toml by default)
-alvio-relay start
+# Diagnose CPU cores, TCP/UDP ports, FFmpeg/ffprobe, and quickstart URLs
+alvio-relay doctor
 
-# Start with custom config path
-alvio-relay start --config /etc/alvio/alvio-relay.toml
+# Validate alvio-relay.toml and ALVIO_* env overrides
+alvio-relay check
 
-# Validate configuration file without starting
-alvio-relay check --config alvio-relay.toml
+# Start the server (HTTP/WS/API on :7880, WebRTC UDP on :7882)
+alvio-relay start --port 7880
 
-# Dump active effective configuration
+# Display redacted effective config JSON
 alvio-relay config
 
-# Print version and target architecture
+# Mint an HS256 JWT access token
+alvio-relay token --room team-sync --sub user-1 --name Alice --role host
+
+# Display version & build architecture
 alvio-relay version
 ```
 
----
+## Mounted Endpoints
 
-## Architecture Endpoints
-
-| Path | Protocol | Purpose |
+| Path | Auth (when enabled) | Purpose |
 | :--- | :--- | :--- |
-| `/ws` | WebSocket | Real-time signaling and peer negotiation |
-| `/whip/{room_id}` | HTTP POST | WHIP live stream ingestion (OBS/FFmpeg) |
-| `/metrics` | HTTP GET | Prometheus scraper metrics endpoint |
-| `/health` | HTTP GET | Liveness probe (Kubernetes / Caddy) |
-| `/ready` | HTTP GET | Readiness probe (Load balancers) |
-
----
+| `/ws` | Token in `connect` message | WebSocket JSON v1 signaling |
+| `/api/rooms`, `/api/rooms/{id}/*`, `/api/tokens` | Admin (Bearer JWT host/mod or API key) | Room management & JWT minting |
+| `/api/egress/*` | Admin | Hybrid pure-Rust WebM + isolated FFmpeg MP4/HLS/RTMP |
+| `/api/sfu/stats` | Admin | Live SFU engine JSON stats |
+| `/metrics` | Admin | Prometheus OpenMetrics |
+| `/whip/*`, `/whep/*` | Ingress Bearer token (if set) | WHIP ingest & WHEP playback (`ingress.enabled = true`) |
+| `/health`, `/ready` | Public | Liveness & readiness probes |
 
 ## License
 
-Dual-licensed under either Apache-2.0 or MIT.
+Dual-licensed under [Apache-2.0](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-APACHE) or [MIT](https://github.com/Piyoxz/alviorelay/blob/main/LICENSE-MIT).

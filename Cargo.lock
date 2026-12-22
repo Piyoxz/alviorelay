@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "alvio-audio"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "nnnoiseless",
  "serde",
@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "alvio-client-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "alvio-core",
  "alvio-protocol",
@@ -59,7 +59,7 @@ dependencies = [
 
 [[package]]
 name = "alvio-cluster"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "alvio-core",
  "dashmap",
@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "alvio-core"
-version = "0.2.1"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -83,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "alvio-egress"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "alvio-core",
  "alvio-sfu",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "alvio-hooks"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "alvio-core",
  "axum",
@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "alvio-ingress"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "alvio-core",
  "alvio-signal",
@@ -142,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "alvio-observe"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "alvio-core",
  "axum",
@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "alvio-protocol"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "alvio-core",
  "serde",
@@ -168,7 +168,7 @@ dependencies = [
 
 [[package]]
 name = "alvio-relay"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "alvio-core",
  "alvio-egress",
@@ -193,7 +193,7 @@ dependencies = [
 
 [[package]]
 name = "alvio-sfu"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "alvio-core",
  "alvio-webrtc",
@@ -209,7 +209,7 @@ dependencies = [
 
 [[package]]
 name = "alvio-signal"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "alvio-core",
  "alvio-protocol",
@@ -230,7 +230,7 @@ dependencies = [
 
 [[package]]
 name = "alvio-storage"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -241,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "alvio-webrtc"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "alvio-core",
  "bytes",

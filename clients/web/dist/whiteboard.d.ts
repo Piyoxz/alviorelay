@@ -9,10 +9,6 @@ export interface WhiteboardOp {
 export interface WhiteboardControllerOptions {
     maxHistory?: number;
 }
-/**
- * Pure operation-based Collaborative Whiteboard engine supporting strokes, shapes,
- * highlighter, eraser, undo, clear, snapshot sync, and PNG export.
- */
 export declare class AlvioWhiteboardController {
     private maxHistory;
     private ops;
@@ -24,6 +20,8 @@ export declare class AlvioWhiteboardController {
     private drawing;
     private activePoints;
     private startPoint;
+    private laserPoint;
+    private laserTimer;
     private cleanupListeners;
     private opSeq;
     constructor(options?: WhiteboardControllerOptions);
@@ -37,6 +35,7 @@ export declare class AlvioWhiteboardController {
     clear(peerId: string): WhiteboardOp;
     detachCanvas(): void;
     attachCanvas(canvas: HTMLCanvasElement, peerId: string, onLocalOp: (op: WhiteboardOp) => void): void;
+    private drawPreviewShape;
     private drawPreviewStroke;
     private renderStroke;
     redraw(): void;

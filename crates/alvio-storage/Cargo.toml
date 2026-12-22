@@ -1,7 +1,7 @@
 [package]
 name = "alvio-storage"
 description = "Pluggable storage backend abstraction (Local and S3-compatible) for AlvioRelay WebRTC SFU"
-version = "0.2.0"
+version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true

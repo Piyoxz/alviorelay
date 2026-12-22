@@ -13,6 +13,7 @@ pub enum OutputFormat {
     Mp4,
     WebM,
     Hls,
+    Rtmp,
 }
 
 impl OutputFormat {
@@ -21,6 +22,7 @@ impl OutputFormat {
             Self::Mp4 => "mp4",
             Self::WebM => "webm",
             Self::Hls => "m3u8",
+            Self::Rtmp => "flv",
         }
     }
 }
@@ -74,6 +76,25 @@ impl FfmpegCommandBuilder {
                     output_path.to_string(),
                 ]);
             }
+            OutputFormat::Rtmp => {
+                args.extend([
+                    "-c:v".to_string(),
+                    "libx264".to_string(),
+                    "-preset".to_string(),
+                    "ultrafast".to_string(),
+                    "-tune".to_string(),
+                    "zerolatency".to_string(),
+                    "-pix_fmt".to_string(),
+                    "yuv420p".to_string(),
+                    "-c:a".to_string(),
+                    "aac".to_string(),
+                    "-ar".to_string(),
+                    "44100".to_string(),
+                    "-f".to_string(),
+                    "flv".to_string(),
+                    output_path.to_string(),
+                ]);
+            }
         }
 
         args
@@ -102,12 +123,20 @@ impl FfmpegCommandBuilder {
             sdp_path.to_string(),
         ];
 
-        if has_video {
-            args.extend(["-c:v".to_string(), "copy".to_string()]);
-        }
-
         match format {
             OutputFormat::Mp4 => {
+                if has_video {
+                    args.extend([
+                        "-c:v".to_string(),
+                        "libx264".to_string(),
+                        "-preset".to_string(),
+                        "ultrafast".to_string(),
+                        "-tune".to_string(),
+                        "zerolatency".to_string(),
+                        "-pix_fmt".to_string(),
+                        "yuv420p".to_string(),
+                    ]);
+                }
                 args.extend([
                     "-c:a".to_string(),
                     "aac".to_string(),
@@ -117,6 +146,9 @@ impl FfmpegCommandBuilder {
                 ]);
             }
             OutputFormat::WebM => {
+                if has_video {
+                    args.extend(["-c:v".to_string(), "copy".to_string()]);
+                }
                 args.extend([
                     "-c:a".to_string(),
                     "copy".to_string(),
@@ -124,6 +156,18 @@ impl FfmpegCommandBuilder {
                 ]);
             }
             OutputFormat::Hls => {
+                if has_video {
+                    args.extend([
+                        "-c:v".to_string(),
+                        "libx264".to_string(),
+                        "-preset".to_string(),
+                        "ultrafast".to_string(),
+                        "-tune".to_string(),
+                        "zerolatency".to_string(),
+                        "-pix_fmt".to_string(),
+                        "yuv420p".to_string(),
+                    ]);
+                }
                 args.extend([
                     "-c:a".to_string(),
                     "aac".to_string(),
@@ -133,6 +177,29 @@ impl FfmpegCommandBuilder {
                     "4".to_string(),
                     "-hls_list_size".to_string(),
                     "0".to_string(),
+                    output_path.to_string(),
+                ]);
+            }
+            OutputFormat::Rtmp => {
+                if has_video {
+                    args.extend([
+                        "-c:v".to_string(),
+                        "libx264".to_string(),
+                        "-preset".to_string(),
+                        "ultrafast".to_string(),
+                        "-tune".to_string(),
+                        "zerolatency".to_string(),
+                        "-pix_fmt".to_string(),
+                        "yuv420p".to_string(),
+                    ]);
+                }
+                args.extend([
+                    "-c:a".to_string(),
+                    "aac".to_string(),
+                    "-ar".to_string(),
+                    "44100".to_string(),
+                    "-f".to_string(),
+                    "flv".to_string(),
                     output_path.to_string(),
                 ]);
             }
@@ -260,6 +327,29 @@ impl FfmpegCommandBuilder {
                     output_path.to_string(),
                 ]);
             }
+            OutputFormat::Rtmp => {
+                if has_video {
+                    args.extend([
+                        "-c:v".to_string(),
+                        "libx264".to_string(),
+                        "-preset".to_string(),
+                        "ultrafast".to_string(),
+                        "-tune".to_string(),
+                        "zerolatency".to_string(),
+                        "-pix_fmt".to_string(),
+                        "yuv420p".to_string(),
+                    ]);
+                }
+                if has_audio {
+                    args.extend([
+                        "-c:a".to_string(),
+                        "aac".to_string(),
+                        "-ar".to_string(),
+                        "44100".to_string(),
+                    ]);
+                }
+                args.extend(["-f".to_string(), "flv".to_string(), output_path.to_string()]);
+            }
         }
 
         args
@@ -295,10 +385,21 @@ impl FfmpegSupervisor {
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
+            .kill_on_drop(true)
             .spawn();
 
         match spawn_result {
-            Ok(child) => {
+            Ok(mut child) => {
+                if let Some(stderr) = child.stderr.take() {
+                    let out_label = output_path.to_string();
+                    tokio::spawn(async move {
+                        use tokio::io::{AsyncBufReadExt, BufReader};
+                        let mut lines = BufReader::new(stderr).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            debug!(output = %out_label, ffmpeg = %line, "FFmpeg stderr");
+                        }
+                    });
+                }
                 info!(output = %output_path, ?format, "Spawned isolated FFmpeg worker process");
                 Ok(Self {
                     child: Some(child),
@@ -344,7 +445,6 @@ impl FfmpegSupervisor {
         }
 
         if let Some(mut child) = self.child.take() {
-            // Close stdin to signal EOF to FFmpeg
             drop(child.stdin.take());
 
             match child.wait().await {
@@ -447,7 +547,7 @@ mod tests {
         assert!(args.contains(&"-protocol_whitelist".to_string()));
         assert!(args.contains(&"file,udp,rtp".to_string()));
         assert!(args.contains(&"-c:v".to_string()));
-        assert!(args.contains(&"copy".to_string()));
+        assert!(args.contains(&"libx264".to_string()));
         assert!(args.contains(&"/tmp/room.sdp".to_string()));
         assert_eq!(args.last().unwrap(), "/tmp/room.mp4");
 
