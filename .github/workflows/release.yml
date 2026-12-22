@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-release:
     name: Build (${{ matrix.target }})
@@ -29,7 +33,7 @@ jobs:
             use_cross: false
             archive_suffix: zip
           - target: x86_64-apple-darwin
-            os: macos-13
+            os: macos-15-intel
             use_cross: false
             archive_suffix: tar.gz
           - target: aarch64-apple-darwin
@@ -67,7 +71,11 @@ jobs:
           cp "target/${{ matrix.target }}/release/alvio-relay" "$STAGING/"
           cp alvio-relay.toml README.md LICENSE-MIT LICENSE-APACHE "$STAGING/"
           tar -czf "$STAGING.tar.gz" "$STAGING"
-          sha256sum "$STAGING.tar.gz" > "$STAGING.tar.gz.sha256"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$STAGING.tar.gz" > "$STAGING.tar.gz.sha256"
+          else
+            shasum -a 256 "$STAGING.tar.gz" > "$STAGING.tar.gz.sha256"
+          fi
         shell: bash
 
       - name: Package Binary Archive (Windows)
